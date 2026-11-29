@@ -35,25 +35,34 @@ The repository includes a modular Python patch engine (`patch_engine/`) to autom
 ### Usage
 
 ```bash
-# 1. Scan a decompiled smali directory for targets
-python -m patch_engine scan ./decompiled_lplayer/
+# 1. Inspect configured patch rules (filterable by category/severity)
+python -m patch_engine rules --min-severity high
 
-# 2. Preview planned modifications in dry-run mode
-python -m patch_engine patch ./decompiled_lplayer/ --dry-run
+# 2. Scan a decompiled smali directory for targets
+python -m patch_engine scan ./decompiled_lplayer/ --category anti-tamper
 
-# 3. Apply patches with automated backups (.bak) and generate an audit report
+# 3. Preview planned modifications and unified diffs in dry-run mode
+python -m patch_engine patch ./decompiled_lplayer/ --dry-run --diff
+
+# 4. Apply patches with automated backups (.bak) and generate an audit report
 python -m patch_engine patch ./decompiled_lplayer/ --report ./audit_report.md
 
-# 4. Verify that all target signatures are neutralized
+# 5. Verify that all target signatures are neutralized
 python -m patch_engine verify ./decompiled_lplayer/
+
+# 6. Roll back patched files from .smali.bak backups if needed
+python -m patch_engine restore ./decompiled_lplayer/
 ```
 
 ### Rule-Based Configuration
 
-Patch rules are defined declaratively in [`patch_engine/rules.json`](patch_engine/rules.json), mapping target class patterns and method signatures to transformation strategies:
-- `stub_return_void`: Clears method body and emits `return-void` (for ad SDK initializers).
-- `stub_return_bool_true`: Clears method body and emits `const/4 v0, 0x1` / `return v0` (for PairIP signature check).
-- `neutralize_exit_calls`: Comments out or bypasses `System.exit` / `Process.killProcess` invocations.
+Patch rules are defined declaratively in [`patch_engine/rules.json`](patch_engine/rules.json), mapping target class patterns, method names, and optional `target_return_type` constraints to return-type-validated transformation strategies:
+- `stub_return_void`: Clears `V`-returning method bodies and emits `return-void` (for ad SDK initializers).
+- `stub_return_bool_true`: Clears `Z`-returning method bodies and emits `const/4 v0, 0x1` / `return v0` (for PairIP signature checks).
+- `stub_return_bool_false`: Clears `Z`-returning method bodies and emits `const/4 v0, 0x0` / `return v0`.
+- `stub_return_null`: Clears object/array-returning method bodies and emits `const/4 v0, 0x0` / `return-object v0`.
+- `neutralize_exit_calls`: Comments out `System.exit` / `Process.killProcess` invocations.
+- `comment_invocation`: Comments out matched single-line method invocations.
 
 ---
 

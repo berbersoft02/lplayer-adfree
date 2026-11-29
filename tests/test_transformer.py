@@ -10,7 +10,7 @@ import unittest
 
 from patch_engine.scanner import SmaliScanner
 from patch_engine.transformer import SmaliTransformer
-from patch_engine.models import PatchStrategy
+from patch_engine.models import PatchRule, PatchStrategy, Severity
 
 
 class TestSmaliTransformer(unittest.TestCase):
@@ -59,6 +59,95 @@ class TestSmaliTransformer(unittest.TestCase):
         self.assertTrue(any(r.rule_id == "PAIRIP-001" for r in results))
         self.assertIn("const/4 v0, 0x1", new_content)
         self.assertIn("return v0", new_content)
+
+    def test_stub_return_null_and_return_type_guard_and_newline_preservation(self):
+        rules = [
+            PatchRule(
+                rule_id="NULL-GETTER",
+                name="Stub object getter",
+                description="",
+                category="adware",
+                severity=Severity.HIGH,
+                target_class_pattern=".*BannerLoader.*",
+                target_method="createAdRequest",
+                strategy=PatchStrategy.STUB_RETURN_NULL,
+            ),
+            PatchRule(
+                rule_id="VOID-GUARD",
+                name="Should not stub boolean method with return-void",
+                description="",
+                category="adware",
+                severity=Severity.HIGH,
+                target_class_pattern=".*BannerLoader.*",
+                target_method="isReady",
+                strategy=PatchStrategy.STUB_RETURN_VOID,
+            ),
+            PatchRule(
+                rule_id="COMMENT-LINE",
+                name="Comment invocation",
+                description="",
+                category="telemetry",
+                severity=Severity.LOW,
+                target_class_pattern=".*BannerLoader.*",
+                target_signature=r"Lcom/analytics/Tracker;->ping\(\)V",
+                strategy=PatchStrategy.COMMENT_INVOCATION,
+            ),
+        ]
+        transformer = SmaliTransformer(rules)
+        source = (
+            ".class public Lcom/lplayer/ads/BannerLoader;\n"
+            ".super Ljava/lang/Object;\n\n"
+            ".method public static createAdRequest()Ljava/lang/Object;\n"
+            "    .locals 1\n"
+            "    invoke-static {}, Lcom/analytics/Tracker;->ping()V\n"
+            "    new-instance v0, Ljava/lang/Object;\n"
+            "    return-object v0\n"
+            ".end method\n\n"
+            ".method public static isReady()Z\n"
+            "    .locals 1\n"
+            "    const/4 v0, 0x1\n"
+            "    return v0\n"
+            ".end method\n"
+        )
+        transformed, results = transformer.transform_content(
+            source, Path("BannerLoader.smali")
+        )
+        rule_ids = {r.rule_id for r in results}
+        self.assertIn("NULL-GETTER", rule_ids)
+        self.assertNotIn("VOID-GUARD", rule_ids)
+        self.assertIn("return-object v0", transformed)
+        self.assertIn("const/4 v0, 0x0", transformed)
+        self.assertTrue(transformed.endswith("\n"))
+
+        # Second pass should be idempotent
+        second, second_results = transformer.transform_content(
+            transformed, Path("BannerLoader.smali")
+        )
+        self.assertEqual(second_results, [])
+        self.assertEqual(second, transformed)
+
+    def test_comment_invocation_strategy(self):
+        rule = PatchRule(
+            rule_id="TRACK-001",
+            name="Comment tracker ping",
+            description="",
+            category="telemetry",
+            severity=Severity.MEDIUM,
+            target_class_pattern=".*",
+            target_signature=r"Lcom/analytics/Tracker;->ping\(\)V",
+            strategy=PatchStrategy.COMMENT_INVOCATION,
+        )
+        transformer = SmaliTransformer([rule])
+        source = (
+            ".class public Lcom/lplayer/Main;\n"
+            ".method public onStart()V\n"
+            "    invoke-static {}, Lcom/analytics/Tracker;->ping()V\n"
+            "    return-void\n"
+            ".end method\n"
+        )
+        transformed, results = transformer.transform_content(source, Path("Main.smali"))
+        self.assertEqual(len(results), 1)
+        self.assertIn("# [PATCHED: commented] invoke-static {}, Lcom/analytics/Tracker;->ping()V", transformed)
 
 
 if __name__ == "__main__":

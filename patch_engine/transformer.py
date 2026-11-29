@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from .models import PatchRule, PatchResult, PatchStrategy
-from .scanner import METHOD_DEF_REGEX, END_METHOD_REGEX, CLASS_DEF_REGEX
+from .scanner import (
+    METHOD_DEF_REGEX,
+    END_METHOD_REGEX,
+    CLASS_DEF_REGEX,
+    matches_class_pattern,
+    matches_method_signature,
+)
 
 
 class SmaliTransformer:
@@ -38,13 +44,7 @@ class SmaliTransformer:
         return new_content, results
 
     def _class_matches(self, rule: PatchRule, class_desc: str, file_path: Path) -> bool:
-        if rule.target_class_pattern == ".*":
-            return True
-        if re.search(rule.target_class_pattern, class_desc, re.IGNORECASE):
-            return True
-        if re.search(rule.target_class_pattern, file_path.name, re.IGNORECASE):
-            return True
-        return False
+        return matches_class_pattern(rule.target_class_pattern, class_desc, file_path)
 
     def _extract_class_desc(self, content: str) -> str:
         for line in content.splitlines():
@@ -58,6 +58,7 @@ class SmaliTransformer:
     def _apply_method_rule(
         self, content: str, rule: PatchRule, file_path: Path
     ) -> Tuple[str, Optional[PatchResult]]:
+        has_trailing_newline = content.endswith("\n")
         lines = content.splitlines()
         output_lines: List[str] = []
         in_target_method = False
@@ -72,7 +73,8 @@ class SmaliTransformer:
 
             if m_def:
                 candidate_name = m_def.group("name")
-                if re.search(f"^(?:{rule.target_method})$", candidate_name):
+                candidate_return = m_def.group("return")
+                if matches_method_signature(rule, candidate_name, candidate_return):
                     in_target_method = True
                     method_name = candidate_name
                     method_lines = [line]
@@ -105,6 +107,8 @@ class SmaliTransformer:
             output_lines.append(line)
 
         new_content = "\n".join(output_lines)
+        if has_trailing_newline:
+            new_content += "\n"
         if changes_count > 0:
             result = PatchResult(
                 file_path=file_path,
@@ -168,6 +172,14 @@ class SmaliTransformer:
                 "    const/4 v0, 0x0",
                 "    return v0",
             ]
+        elif strategy == PatchStrategy.STUB_RETURN_NULL:
+            stub_body = [
+                "    .locals 1",
+                "",
+                "    # [PATCHED: Object return stubbed to null]",
+                "    const/4 v0, 0x0",
+                "    return-object v0",
+            ]
         else:
             return "\n".join(method_lines)
 
@@ -181,15 +193,21 @@ class SmaliTransformer:
     def _apply_line_signature_rule(
         self, content: str, rule: PatchRule, file_path: Path
     ) -> Tuple[str, Optional[PatchResult]]:
+        has_trailing_newline = content.endswith("\n")
         lines = content.splitlines()
         output_lines: List[str] = []
         changes = 0
+        comment_tag = (
+            "commented"
+            if rule.strategy == PatchStrategy.COMMENT_INVOCATION
+            else "neutralized"
+        )
 
         for line in lines:
             stripped = line.strip()
             if re.search(rule.target_signature, stripped) and not stripped.startswith("#"):
                 indent = line[: len(line) - len(line.lstrip())]
-                commented_line = f"{indent}# [PATCHED: neutralized] {stripped}"
+                commented_line = f"{indent}# [PATCHED: {comment_tag}] {stripped}"
                 output_lines.append(commented_line)
                 changes += 1
             else:
@@ -201,7 +219,10 @@ class SmaliTransformer:
                     lines, output_lines, fromfile=f"a/{file_path.name}", tofile=f"b/{file_path.name}", lineterm=""
                 )
             )
-            return "\n".join(output_lines), PatchResult(
+            new_content = "\n".join(output_lines)
+            if has_trailing_newline:
+                new_content += "\n"
+            return new_content, PatchResult(
                 file_path=file_path,
                 rule_id=rule.rule_id,
                 success=True,

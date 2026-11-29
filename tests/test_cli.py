@@ -7,10 +7,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import io
+import json
 import shutil
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 from patch_engine.cli import main
 
@@ -74,6 +75,54 @@ class TestPatchCLI(unittest.TestCase):
             post_code = main(["verify", str(self.temp_dir)])
         self.assertEqual(post_code, 0)
         self.assertIn("VERIFICATION SUCCESS", f_post.getvalue())
+
+    def test_cli_filtered_scan_and_rules_command(self):
+        f_scan = io.StringIO()
+        with redirect_stdout(f_scan):
+            code = main(["scan", str(self.temp_dir), "--category", "anti-tamper", "--json"])
+        self.assertEqual(code, 0)
+        scan_data = json.loads(f_scan.getvalue())
+        self.assertGreater(scan_data["total_findings"], 0)
+        self.assertTrue(all(item["category"] == "anti-tamper" for item in scan_data["findings"]))
+
+        f_rules = io.StringIO()
+        with redirect_stdout(f_rules):
+            rules_code = main(["rules", "--min-severity", "high", "--json"])
+        self.assertEqual(rules_code, 0)
+        rules_data = json.loads(f_rules.getvalue())
+        self.assertGreater(len(rules_data), 0)
+        self.assertTrue(all(r["severity"] in ("high", "critical") for r in rules_data))
+
+    def test_cli_patch_diff_and_restore(self):
+        f_diff = io.StringIO()
+        with redirect_stdout(f_diff):
+            diff_code = main(["patch", str(self.temp_dir), "--dry-run", "--diff"])
+        self.assertEqual(diff_code, 0)
+        self.assertIn("--- Diff (", f_diff.getvalue())
+
+        # Apply live patch then restore via CLI
+        with redirect_stdout(io.StringIO()):
+            main(["patch", str(self.temp_dir)])
+
+        f_restore = io.StringIO()
+        with redirect_stdout(f_restore):
+            restore_code = main(["restore", str(self.temp_dir), "--json"])
+        self.assertEqual(restore_code, 0)
+        restore_data = json.loads(f_restore.getvalue())
+        self.assertGreater(restore_data["restored_count"], 0)
+        self.assertEqual(len(list(self.temp_dir.glob("*.smali.bak"))), 0)
+
+        # Verify should fail again after restore
+        with redirect_stdout(io.StringIO()):
+            verify_code = main(["verify", str(self.temp_dir)])
+        self.assertEqual(verify_code, 1)
+
+    def test_cli_missing_rules_file_returns_error(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = main(["--rules", str(self.temp_dir / "missing.json"), "rules"])
+        self.assertEqual(code, 1)
+        self.assertIn("Rules file not found", err.getvalue())
 
 
 if __name__ == "__main__":

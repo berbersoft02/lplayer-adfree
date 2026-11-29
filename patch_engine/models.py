@@ -12,6 +12,7 @@ class PatchStrategy(str, Enum):
     STUB_RETURN_VOID = "stub_return_void"
     STUB_RETURN_BOOL_TRUE = "stub_return_bool_true"
     STUB_RETURN_BOOL_FALSE = "stub_return_bool_false"
+    STUB_RETURN_NULL = "stub_return_null"
     NEUTRALIZE_EXIT_CALLS = "neutralize_exit_calls"
     COMMENT_INVOCATION = "comment_invocation"
 
@@ -22,6 +23,20 @@ class Severity(str, Enum):
     HIGH = "high"          # Interstitial / tracking ad SDK
     MEDIUM = "medium"      # Telemetry / background beacon
     LOW = "low"            # Informational / minor tracking
+
+    @property
+    def rank(self) -> int:
+        """Numeric rank for severity threshold comparisons."""
+        return {
+            Severity.LOW: 1,
+            Severity.MEDIUM: 2,
+            Severity.HIGH: 3,
+            Severity.CRITICAL: 4,
+        }[self]
+
+    def meets_minimum(self, minimum: "Severity") -> bool:
+        """Returns True if this severity is at least as severe as minimum."""
+        return self.rank >= minimum.rank
 
 
 @dataclass
@@ -35,6 +50,7 @@ class PatchRule:
     target_class_pattern: str
     target_method: Optional[str] = None
     target_signature: Optional[str] = None
+    target_return_type: Optional[str] = None
     strategy: PatchStrategy = PatchStrategy.STUB_RETURN_VOID
     replacement_instructions: Optional[List[str]] = None
 
@@ -49,9 +65,40 @@ class PatchRule:
             target_class_pattern=data["target_class_pattern"],
             target_method=data.get("target_method"),
             target_signature=data.get("target_signature"),
+            target_return_type=data.get("target_return_type"),
             strategy=PatchStrategy(data.get("strategy", "stub_return_void")),
             replacement_instructions=data.get("replacement_instructions"),
         )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serializes rule metadata to a JSON-compatible dictionary."""
+        return {
+            "rule_id": self.rule_id,
+            "name": self.name,
+            "description": self.description,
+            "category": self.category,
+            "severity": self.severity.value,
+            "target_class_pattern": self.target_class_pattern,
+            "target_method": self.target_method,
+            "target_signature": self.target_signature,
+            "target_return_type": self.target_return_type,
+            "strategy": self.strategy.value,
+        }
+
+    def is_compatible_with_return_type(self, return_type: str) -> bool:
+        """Checks whether this rule's strategy is valid for a Smali method return type."""
+        if self.replacement_instructions:
+            return True
+        if self.strategy == PatchStrategy.STUB_RETURN_VOID:
+            return return_type == "V"
+        if self.strategy in (
+            PatchStrategy.STUB_RETURN_BOOL_TRUE,
+            PatchStrategy.STUB_RETURN_BOOL_FALSE,
+        ):
+            return return_type == "Z"
+        if self.strategy == PatchStrategy.STUB_RETURN_NULL:
+            return return_type.startswith("L") or return_type.startswith("[")
+        return True
 
 
 @dataclass
@@ -127,6 +174,7 @@ class PatchReport:
                     "success": r.success,
                     "changes_made": r.changes_made,
                     "message": r.message,
+                    **({"diff": r.diff} if r.diff is not None else {}),
                 }
                 for r in self.results
             ],
@@ -162,4 +210,65 @@ class PatchReport:
                 status_icon = "PASS" if r.success else "FAIL"
                 lines.append(f"| `{r.rule_id}` | `{r.file_path.name}` | {status_icon} | {r.changes_made} | {r.message} |")
 
+        return "\n".join(lines)
+
+
+@dataclass
+class RestoreResult:
+    """Result of restoring a single Smali file from its backup."""
+    backup_path: Path
+    target_path: Path
+    success: bool
+    message: str
+
+
+@dataclass
+class RestoreReport:
+    """Summary report for a backup restoration operation."""
+    target_directory: Path
+    backups_found: int = 0
+    restored_count: int = 0
+    dry_run: bool = False
+    keep_backups: bool = False
+    results: List[RestoreResult] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serializes the restore report to a JSON-compatible dictionary."""
+        return {
+            "target_directory": str(self.target_directory),
+            "dry_run": self.dry_run,
+            "keep_backups": self.keep_backups,
+            "backups_found": self.backups_found,
+            "restored_count": self.restored_count,
+            "results": [
+                {
+                    "backup_path": str(r.backup_path),
+                    "target_path": str(r.target_path),
+                    "success": r.success,
+                    "message": r.message,
+                }
+                for r in self.results
+            ],
+        }
+
+    def to_markdown(self) -> str:
+        """Formats the restore report as Markdown."""
+        lines = [
+            "# Smali Backup Restore Report",
+            f"- **Target Directory:** `{self.target_directory}`",
+            f"- **Mode:** `{'Dry Run' if self.dry_run else 'Live Execution'}`",
+            f"- **Backups Found:** {self.backups_found}",
+            f"- **Files Restored:** {self.restored_count}",
+            "",
+        ]
+        if not self.results:
+            lines.append("No `.smali.bak` backup files found.")
+        else:
+            lines.append("| Backup File | Target File | Status | Details |")
+            lines.append("| :--- | :--- | :--- | :--- |")
+            for r in self.results:
+                status = "PASS" if r.success else "FAIL"
+                lines.append(
+                    f"| `{r.backup_path.name}` | `{r.target_path.name}` | {status} | {r.message} |"
+                )
         return "\n".join(lines)

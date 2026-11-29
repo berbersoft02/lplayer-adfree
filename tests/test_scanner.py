@@ -8,8 +8,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import unittest
 
+import tempfile
+import shutil
 from patch_engine.scanner import SmaliScanner
-from patch_engine.models import Severity
+from patch_engine.models import PatchRule, PatchStrategy, Severity
 
 
 class TestSmaliScanner(unittest.TestCase):
@@ -58,6 +60,76 @@ class TestSmaliScanner(unittest.TestCase):
 
         rule_ids = [f.rule_id for f in findings]
         self.assertIn("PAIRIP-002", rule_ids)
+
+    def test_return_type_compatibility_and_case_insensitive_line_rules(self):
+        temp_dir = Path(tempfile.mkdtemp(prefix="test_scanner_edge_"))
+        try:
+            smali_file = temp_dir / "MixedCaseAdHelper.smali"
+            smali_file.write_text(
+                "\n".join([
+                    ".class public Lcom/example/MixedCaseAdHelper;",
+                    ".super Ljava/lang/Object;",
+                    ".method public static initialize(Landroid/content/Context;)Z",
+                    "    .locals 1",
+                    "    const/4 v0, 0x0",
+                    "    return v0",
+                    ".end method",
+                    ".method public static fetchBanner()Ljava/lang/Object;",
+                    "    .locals 1",
+                    "    # [PATCHED: Object return stubbed to null]",
+                    "    const/4 v0, 0x0",
+                    "    return-object v0",
+                    ".end method",
+                    ".method public static kill()V",
+                    "    .locals 0",
+                    "    invoke-static {v0}, Ljava/lang/System;->exit(I)V",
+                    "    return-void",
+                    ".end method",
+                ]),
+                encoding="utf-8",
+            )
+            rules = [
+                PatchRule(
+                    rule_id="VOID-ONLY",
+                    name="Void Init",
+                    description="",
+                    category="adware",
+                    severity=Severity.HIGH,
+                    target_class_pattern=".*adhelper.*",
+                    target_method="initialize",
+                    strategy=PatchStrategy.STUB_RETURN_VOID,
+                ),
+                PatchRule(
+                    rule_id="NULL-STUB",
+                    name="Null Banner",
+                    description="",
+                    category="adware",
+                    severity=Severity.MEDIUM,
+                    target_class_pattern=".*adhelper.*",
+                    target_method="fetchBanner",
+                    strategy=PatchStrategy.STUB_RETURN_NULL,
+                ),
+                PatchRule(
+                    rule_id="LINE-CASE",
+                    name="Case-insensitive line rule",
+                    description="",
+                    category="anti-tamper",
+                    severity=Severity.CRITICAL,
+                    target_class_pattern="mixedcaseadhelper",
+                    target_signature=r"Ljava/lang/System;->exit\(I\)V",
+                    strategy=PatchStrategy.NEUTRALIZE_EXIT_CALLS,
+                ),
+            ]
+            scanner = SmaliScanner(rules)
+            findings = scanner.scan_file(smali_file)
+            by_id = {f.rule_id: f for f in findings}
+            self.assertNotIn("VOID-ONLY", by_id)
+            self.assertIn("NULL-STUB", by_id)
+            self.assertTrue(by_id["NULL-STUB"].is_patched)
+            self.assertIn("LINE-CASE", by_id)
+            self.assertFalse(by_id["LINE-CASE"].is_patched)
+        finally:
+            shutil.rmtree(temp_dir)
 
 
 if __name__ == "__main__":

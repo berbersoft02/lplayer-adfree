@@ -15,6 +15,8 @@ from patch_engine.models import (
     ScanFinding,
     PatchResult,
     PatchReport,
+    RestoreResult,
+    RestoreReport,
 )
 
 
@@ -97,6 +99,77 @@ class TestPatchModels(unittest.TestCase):
         self.assertIn("CRITICAL", markdown)
         self.assertIn("RULE-1", markdown)
         self.assertIn("A.smali", markdown)
+
+    def test_severity_ranking_and_return_type_compatibility(self):
+        self.assertTrue(Severity.CRITICAL.meets_minimum(Severity.HIGH))
+        self.assertTrue(Severity.HIGH.meets_minimum(Severity.HIGH))
+        self.assertFalse(Severity.MEDIUM.meets_minimum(Severity.HIGH))
+
+        void_rule = PatchRule(
+            rule_id="R-VOID",
+            name="Void",
+            description="",
+            category="adware",
+            severity=Severity.HIGH,
+            target_class_pattern=".*",
+            target_method="init",
+            strategy=PatchStrategy.STUB_RETURN_VOID,
+        )
+        self.assertTrue(void_rule.is_compatible_with_return_type("V"))
+        self.assertFalse(void_rule.is_compatible_with_return_type("Z"))
+
+        bool_rule = PatchRule(
+            rule_id="R-BOOL",
+            name="Bool",
+            description="",
+            category="anti-tamper",
+            severity=Severity.CRITICAL,
+            target_class_pattern=".*",
+            target_method="verify",
+            strategy=PatchStrategy.STUB_RETURN_BOOL_TRUE,
+        )
+        self.assertTrue(bool_rule.is_compatible_with_return_type("Z"))
+        self.assertFalse(bool_rule.is_compatible_with_return_type("V"))
+
+        null_rule = PatchRule(
+            rule_id="R-NULL",
+            name="Null",
+            description="",
+            category="adware",
+            severity=Severity.MEDIUM,
+            target_class_pattern=".*",
+            target_method="getAd",
+            target_return_type="Ljava/lang/Object;",
+            strategy=PatchStrategy.STUB_RETURN_NULL,
+        )
+        self.assertTrue(null_rule.is_compatible_with_return_type("Ljava/lang/Object;"))
+        self.assertTrue(null_rule.is_compatible_with_return_type("[B"))
+        self.assertFalse(null_rule.is_compatible_with_return_type("V"))
+        self.assertEqual(null_rule.to_dict()["target_return_type"], "Ljava/lang/Object;")
+
+    def test_restore_report_serialization(self):
+        report = RestoreReport(
+            target_directory=Path("/fake/target"),
+            backups_found=1,
+            restored_count=1,
+            dry_run=False,
+            keep_backups=False,
+            results=[
+                RestoreResult(
+                    backup_path=Path("/fake/target/Foo.smali.bak"),
+                    target_path=Path("/fake/target/Foo.smali"),
+                    success=True,
+                    message="Restored from backup",
+                )
+            ],
+        )
+        data = report.to_dict()
+        self.assertEqual(data["backups_found"], 1)
+        self.assertEqual(data["restored_count"], 1)
+        self.assertEqual(len(data["results"]), 1)
+        md = report.to_markdown()
+        self.assertIn("# Smali Backup Restore Report", md)
+        self.assertIn("Foo.smali.bak", md)
 
 
 if __name__ == "__main__":

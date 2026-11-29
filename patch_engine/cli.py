@@ -6,6 +6,31 @@ import sys
 from pathlib import Path
 
 from .engine import PatchEngine
+from .models import Severity
+
+
+def _add_filter_arguments(subparser: argparse.ArgumentParser) -> None:
+    """Adds shared rule-filtering CLI options to a subparser."""
+    subparser.add_argument(
+        "--category",
+        action="append",
+        dest="categories",
+        default=None,
+        help="Filter rules by category (repeatable, e.g. --category anti-tamper)",
+    )
+    subparser.add_argument(
+        "--rule",
+        action="append",
+        dest="rule_ids",
+        default=None,
+        help="Filter by specific rule ID (repeatable, e.g. --rule PAIRIP-001)",
+    )
+    subparser.add_argument(
+        "--min-severity",
+        choices=[s.value for s in Severity],
+        default=None,
+        help="Minimum rule severity threshold",
+    )
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -26,17 +51,33 @@ def create_parser() -> argparse.ArgumentParser:
     scan_parser = subparsers.add_parser("scan", help="Scan smali directory for targets")
     scan_parser.add_argument("target", type=Path, help="Directory or file containing .smali to scan")
     scan_parser.add_argument("--json", action="store_true", help="Output results in JSON format")
+    _add_filter_arguments(scan_parser)
 
     # Patch command
     patch_parser = subparsers.add_parser("patch", help="Apply smali patches")
     patch_parser.add_argument("target", type=Path, help="Directory or file containing .smali to patch")
     patch_parser.add_argument("--dry-run", action="store_true", help="Simulate patches without modifying files")
     patch_parser.add_argument("--no-backup", action="store_true", help="Do not create .bak backup files")
+    patch_parser.add_argument("--diff", action="store_true", help="Print unified diffs for matched transformations")
     patch_parser.add_argument("--report", type=Path, default=None, help="Save report to Markdown or JSON file")
+    _add_filter_arguments(patch_parser)
 
     # Verify command
     verify_parser = subparsers.add_parser("verify", help="Verify that no unpatched threats remain")
     verify_parser.add_argument("target", type=Path, help="Directory or file containing .smali to verify")
+    _add_filter_arguments(verify_parser)
+
+    # Restore command
+    restore_parser = subparsers.add_parser("restore", help="Restore .smali files from .bak backups")
+    restore_parser.add_argument("target", type=Path, help="Directory or file containing .smali.bak backups")
+    restore_parser.add_argument("--keep-backups", action="store_true", help="Keep .bak files after restoring")
+    restore_parser.add_argument("--dry-run", action="store_true", help="Preview backups that would be restored")
+    restore_parser.add_argument("--json", action="store_true", help="Output results in JSON format")
+
+    # Rules command
+    rules_parser = subparsers.add_parser("rules", help="List configured patch rules")
+    rules_parser.add_argument("--json", action="store_true", help="Output rules in JSON format")
+    _add_filter_arguments(rules_parser)
 
     return parser
 
@@ -45,10 +86,24 @@ def main(args=None) -> int:
     parser = create_parser()
     parsed_args = parser.parse_args(args)
 
-    engine = PatchEngine(parsed_args.rules)
+    try:
+        engine = PatchEngine(parsed_args.rules)
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    categories = getattr(parsed_args, "categories", None)
+    rule_ids = getattr(parsed_args, "rule_ids", None)
+    min_severity_val = getattr(parsed_args, "min_severity", None)
+    min_severity = Severity(min_severity_val) if min_severity_val else None
 
     if parsed_args.command == "scan":
-        report = engine.scan(parsed_args.target)
+        report = engine.scan(
+            parsed_args.target,
+            categories=categories,
+            rule_ids=rule_ids,
+            min_severity=min_severity,
+        )
         if getattr(parsed_args, "json", False):
             print(json.dumps(report.to_dict(), indent=2))
         else:
@@ -60,6 +115,9 @@ def main(args=None) -> int:
             target_dir=parsed_args.target,
             dry_run=parsed_args.dry_run,
             backup=not parsed_args.no_backup,
+            categories=categories,
+            rule_ids=rule_ids,
+            min_severity=min_severity,
         )
 
         if parsed_args.report:
@@ -72,16 +130,55 @@ def main(args=None) -> int:
             print(f"Report saved to {out_path}")
 
         print(report.to_markdown())
+        if parsed_args.diff:
+            for result in report.results:
+                if result.diff:
+                    print(f"\n--- Diff ({result.rule_id}) ---\n{result.diff}")
         return 0
 
     elif parsed_args.command == "verify":
-        passed = engine.verify(parsed_args.target)
+        passed = engine.verify(
+            parsed_args.target,
+            categories=categories,
+            rule_ids=rule_ids,
+            min_severity=min_severity,
+        )
         if passed:
             print(f"VERIFICATION SUCCESS: All files in '{parsed_args.target}' are clean and properly patched.")
             return 0
         else:
             print(f"VERIFICATION FAILED: Unpatched vulnerabilities or active threats detected in '{parsed_args.target}'.")
             return 1
+
+    elif parsed_args.command == "restore":
+        report = engine.restore(
+            target_dir=parsed_args.target,
+            keep_backups=parsed_args.keep_backups,
+            dry_run=parsed_args.dry_run,
+        )
+        if getattr(parsed_args, "json", False):
+            print(json.dumps(report.to_dict(), indent=2))
+        else:
+            print(report.to_markdown())
+        failed = any(not r.success for r in report.results)
+        return 1 if failed else 0
+
+    elif parsed_args.command == "rules":
+        active_rules = engine.filter_rules(
+            categories=categories,
+            rule_ids=rule_ids,
+            min_severity=min_severity,
+        )
+        if getattr(parsed_args, "json", False):
+            print(json.dumps([r.to_dict() for r in active_rules], indent=2))
+        else:
+            print("| Rule ID | Severity | Category | Strategy | Name |")
+            print("| :--- | :--- | :--- | :--- | :--- |")
+            for r in active_rules:
+                print(
+                    f"| `{r.rule_id}` | {r.severity.value.upper()} | {r.category} | `{r.strategy.value}` | {r.name} |"
+                )
+        return 0
 
     return 0
 
