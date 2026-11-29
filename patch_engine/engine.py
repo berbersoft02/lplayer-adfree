@@ -3,9 +3,16 @@
 import json
 import shutil
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
-from .models import PatchRule, PatchReport, PatchResult, ScanFinding
+from .models import (
+    PatchRule,
+    PatchReport,
+    PatchResult,
+    RestoreReport,
+    RestoreResult,
+    Severity,
+)
 from .scanner import SmaliScanner
 from .transformer import SmaliTransformer
 
@@ -14,26 +21,68 @@ class PatchEngine:
     """Coordinates scanning, rule matching, bytecode transformations, and reporting."""
 
     def __init__(self, rules_file: Optional[Path] = None):
-        if rules_file and Path(rules_file).exists():
-            with open(rules_file, "r", encoding="utf-8") as f:
-                raw_rules = json.load(f)
-                self.rules = [PatchRule.from_dict(r) for r in raw_rules]
+        if rules_file is not None:
+            rules_path = Path(rules_file)
+            if not rules_path.exists():
+                raise FileNotFoundError(f"Rules file not found: {rules_path}")
+            self.rules = self._load_rules(rules_path)
         else:
             default_path = Path(__file__).parent / "rules.json"
-            if default_path.exists():
-                with open(default_path, "r", encoding="utf-8") as f:
-                    raw_rules = json.load(f)
-                    self.rules = [PatchRule.from_dict(r) for r in raw_rules]
-            else:
-                self.rules = []
+            self.rules = self._load_rules(default_path) if default_path.exists() else []
 
         self.scanner = SmaliScanner(self.rules)
         self.transformer = SmaliTransformer(self.rules)
 
-    def scan(self, target_dir: Path) -> PatchReport:
+    @staticmethod
+    def _load_rules(rules_path: Path) -> List[PatchRule]:
+        with open(rules_path, "r", encoding="utf-8") as f:
+            raw_rules = json.load(f)
+        return [PatchRule.from_dict(r) for r in raw_rules]
+
+    def filter_rules(
+        self,
+        categories: Optional[Sequence[str]] = None,
+        rule_ids: Optional[Sequence[str]] = None,
+        min_severity: Optional[Severity] = None,
+    ) -> List[PatchRule]:
+        """Returns rules matching the optional category, rule ID, and severity filters."""
+        cat_set = {c.lower() for c in categories} if categories else None
+        id_set = {r.upper() for r in rule_ids} if rule_ids else None
+        filtered: List[PatchRule] = []
+        for rule in self.rules:
+            if cat_set is not None and rule.category.lower() not in cat_set:
+                continue
+            if id_set is not None and rule.rule_id.upper() not in id_set:
+                continue
+            if min_severity is not None and not rule.severity.meets_minimum(min_severity):
+                continue
+            filtered.append(rule)
+        return filtered
+
+    def _get_components(
+        self,
+        categories: Optional[Sequence[str]] = None,
+        rule_ids: Optional[Sequence[str]] = None,
+        min_severity: Optional[Severity] = None,
+    ) -> tuple[SmaliScanner, SmaliTransformer]:
+        if categories is None and rule_ids is None and min_severity is None:
+            return self.scanner, self.transformer
+        active_rules = self.filter_rules(
+            categories=categories, rule_ids=rule_ids, min_severity=min_severity
+        )
+        return SmaliScanner(active_rules), SmaliTransformer(active_rules)
+
+    def scan(
+        self,
+        target_dir: Path,
+        categories: Optional[Sequence[str]] = None,
+        rule_ids: Optional[Sequence[str]] = None,
+        min_severity: Optional[Severity] = None,
+    ) -> PatchReport:
         """Performs a read-only scan of smali files in target_dir."""
         target_path = Path(target_dir)
-        total_files, findings = self.scanner.scan_directory(target_path)
+        scanner, _ = self._get_components(categories, rule_ids, min_severity)
+        total_files, findings = scanner.scan_directory(target_path)
         return PatchReport(
             target_directory=target_path,
             total_files_scanned=total_files,
@@ -47,10 +96,14 @@ class PatchEngine:
         target_dir: Path,
         dry_run: bool = False,
         backup: bool = True,
+        categories: Optional[Sequence[str]] = None,
+        rule_ids: Optional[Sequence[str]] = None,
+        min_severity: Optional[Severity] = None,
     ) -> PatchReport:
         """Applies patch rules to all smali files in target_dir."""
         target_path = Path(target_dir)
-        files = self.scanner.find_smali_files(target_path)
+        scanner, transformer = self._get_components(categories, rule_ids, min_severity)
+        files = scanner.find_smali_files(target_path)
         all_results: List[PatchResult] = []
 
         for f in files:
@@ -69,7 +122,7 @@ class PatchEngine:
                 )
                 continue
 
-            new_content, results = self.transformer.transform_content(orig_content, f)
+            new_content, results = transformer.transform_content(orig_content, f)
             all_results.extend(results)
 
             if results and not dry_run:
@@ -82,7 +135,7 @@ class PatchEngine:
                     fh.write(new_content)
 
         # After patching or during dry run, re-scan to show post-patch status
-        _, post_findings = self.scanner.scan_directory(target_path)
+        _, post_findings = scanner.scan_directory(target_path)
 
         return PatchReport(
             target_directory=target_path,
@@ -92,9 +145,92 @@ class PatchEngine:
             dry_run=dry_run,
         )
 
-    def verify(self, target_dir: Path) -> bool:
+    def verify(
+        self,
+        target_dir: Path,
+        categories: Optional[Sequence[str]] = None,
+        rule_ids: Optional[Sequence[str]] = None,
+        min_severity: Optional[Severity] = None,
+    ) -> bool:
         """Verifies that all target files in target_dir have zero unpatched findings."""
         target_path = Path(target_dir)
-        _, findings = self.scanner.scan_directory(target_path)
+        scanner, _ = self._get_components(categories, rule_ids, min_severity)
+        _, findings = scanner.scan_directory(target_path)
         unpatched = [f for f in findings if not f.is_patched]
         return len(unpatched) == 0
+
+    def restore(
+        self,
+        target_dir: Path,
+        keep_backups: bool = False,
+        dry_run: bool = False,
+    ) -> RestoreReport:
+        """Restores Smali files from `.smali.bak` backup files created during patching."""
+        target_path = Path(target_dir)
+        if not target_path.exists():
+            return RestoreReport(
+                target_directory=target_path,
+                dry_run=dry_run,
+                keep_backups=keep_backups,
+            )
+
+        if target_path.is_file():
+            if target_path.name.endswith(".smali.bak"):
+                bak_files = [target_path]
+            elif target_path.suffix == ".smali":
+                candidate = target_path.with_suffix(".smali.bak")
+                bak_files = [candidate] if candidate.exists() else []
+            else:
+                bak_files = []
+        else:
+            bak_files = sorted(target_path.rglob("*.smali.bak"))
+
+        results: List[RestoreResult] = []
+        restored_count = 0
+
+        for bak_file in bak_files:
+            restored_target = bak_file.with_suffix("")
+            if dry_run:
+                restored_count += 1
+                results.append(
+                    RestoreResult(
+                        backup_path=bak_file,
+                        target_path=restored_target,
+                        success=True,
+                        message="Would restore from backup (dry-run)",
+                    )
+                )
+                continue
+
+            try:
+                shutil.copy2(bak_file, restored_target)
+                if not keep_backups:
+                    bak_file.unlink()
+                restored_count += 1
+                msg = "Restored from backup" + (" (backup kept)" if keep_backups else "")
+                results.append(
+                    RestoreResult(
+                        backup_path=bak_file,
+                        target_path=restored_target,
+                        success=True,
+                        message=msg,
+                    )
+                )
+            except Exception as e:
+                results.append(
+                    RestoreResult(
+                        backup_path=bak_file,
+                        target_path=restored_target,
+                        success=False,
+                        message=f"Failed to restore: {e}",
+                    )
+                )
+
+        return RestoreReport(
+            target_directory=target_path,
+            backups_found=len(bak_files),
+            restored_count=restored_count,
+            dry_run=dry_run,
+            keep_backups=keep_backups,
+            results=results,
+        )

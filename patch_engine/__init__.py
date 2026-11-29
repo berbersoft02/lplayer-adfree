@@ -7,12 +7,14 @@ from .models import (
     ScanFinding,
     PatchResult,
     PatchReport,
+    RestoreResult,
+    RestoreReport,
 )
 from .scanner import SmaliScanner
 from .transformer import SmaliTransformer
 from .engine import PatchEngine
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "PatchRule",
@@ -21,6 +23,8 @@ __all__ = [
     "ScanFinding",
     "PatchResult",
     "PatchReport",
+    "RestoreResult",
+    "RestoreReport",
     "SmaliScanner",
     "SmaliTransformer",
     "PatchEngine",

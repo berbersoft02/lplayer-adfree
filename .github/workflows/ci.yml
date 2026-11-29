@@ -34,5 +34,6 @@ jobs:
 
       - name: Test CLI execution
         run: |
+          python -m patch_engine rules --min-severity high
           python -m patch_engine scan tests/fixtures
-          python -m patch_engine patch tests/fixtures --dry-run
+          python -m patch_engine patch tests/fixtures --dry-run --diff

@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from patch_engine.engine import PatchEngine
+from patch_engine.models import Severity
 
 
 class TestPatchEngine(unittest.TestCase):
@@ -63,6 +64,57 @@ class TestPatchEngine(unittest.TestCase):
 
         # Verification should now pass
         self.assertTrue(self.engine.verify(self.temp_dir))
+
+    def test_missing_rules_file_raises_error(self):
+        missing = self.temp_dir / "nonexistent_rules.json"
+        with self.assertRaises(FileNotFoundError):
+            PatchEngine(missing)
+
+    def test_filtered_scan_patch_and_verify(self):
+        # Scan only anti-tamper rules
+        scan_report = self.engine.scan(self.temp_dir, categories=["anti-tamper"])
+        self.assertGreater(scan_report.total_findings, 0)
+        self.assertTrue(all(f.category == "anti-tamper" for f in scan_report.findings))
+
+        # Patch only critical severity rules
+        patch_report = self.engine.patch(
+            self.temp_dir, dry_run=False, backup=True, min_severity=Severity.CRITICAL
+        )
+        self.assertGreater(patch_report.total_changes, 0)
+
+        # Anti-tamper verification passes, while overall (including adware) still fails
+        self.assertTrue(self.engine.verify(self.temp_dir, categories=["anti-tamper"]))
+        self.assertFalse(self.engine.verify(self.temp_dir))
+
+    def test_restore_dry_run_keep_and_cleanup(self):
+        orig_gma = (self.temp_dir / "MobileAdsInitializer.smali").read_text(encoding="utf-8")
+
+        # Patch and verify backups exist
+        self.engine.patch(self.temp_dir, dry_run=False, backup=True)
+        self.assertTrue(self.engine.verify(self.temp_dir))
+
+        # Dry run restore does not alter patched files or remove backups
+        dry_restore = self.engine.restore(self.temp_dir, dry_run=True)
+        self.assertGreater(dry_restore.backups_found, 0)
+        self.assertEqual(dry_restore.restored_count, dry_restore.backups_found)
+        self.assertTrue(self.engine.verify(self.temp_dir))
+
+        # Live restore keeping backups
+        keep_restore = self.engine.restore(self.temp_dir, keep_backups=True)
+        self.assertEqual(keep_restore.restored_count, dry_restore.backups_found)
+        self.assertGreater(len(list(self.temp_dir.glob("*.smali.bak"))), 0)
+        self.assertEqual(
+            (self.temp_dir / "MobileAdsInitializer.smali").read_text(encoding="utf-8"),
+            orig_gma,
+        )
+        self.assertFalse(self.engine.verify(self.temp_dir))
+
+        # Patch again and live restore removing backups
+        self.engine.patch(self.temp_dir, dry_run=False, backup=True)
+        clean_restore = self.engine.restore(self.temp_dir, keep_backups=False)
+        self.assertGreater(clean_restore.restored_count, 0)
+        self.assertEqual(len(list(self.temp_dir.glob("*.smali.bak"))), 0)
+        self.assertFalse(self.engine.verify(self.temp_dir))
 
 
 if __name__ == "__main__":
