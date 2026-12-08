@@ -17,6 +17,9 @@ from patch_engine.models import (
     PatchReport,
     RestoreResult,
     RestoreReport,
+    VerificationReport,
+    RuleValidationError,
+    validate_rules,
 )
 
 
@@ -170,6 +173,79 @@ class TestPatchModels(unittest.TestCase):
         md = report.to_markdown()
         self.assertIn("# Smali Backup Restore Report", md)
         self.assertIn("Foo.smali.bak", md)
+
+    def test_rule_validation_and_duplicate_id_errors(self):
+        with self.assertRaises(RuleValidationError):
+            PatchRule.from_dict({"rule_id": "BAD-1", "name": "Missing class"})
+
+        with self.assertRaises(RuleValidationError):
+            PatchRule.from_dict({
+                "rule_id": "BAD-REGEX",
+                "name": "Invalid Regex",
+                "target_class_pattern": "[unclosed",
+                "target_method": "init",
+            })
+
+        with self.assertRaises(RuleValidationError):
+            PatchRule.from_dict({
+                "rule_id": "BAD-TARGET",
+                "name": "No target",
+                "target_class_pattern": ".*",
+            })
+
+        with self.assertRaises(RuleValidationError):
+            PatchRule.from_dict({
+                "rule_id": "BAD-COMPAT",
+                "name": "Incompatible return type",
+                "target_class_pattern": ".*",
+                "target_method": "check",
+                "target_return_type": "V",
+                "strategy": "stub_return_bool_true",
+            })
+
+        r1 = PatchRule(
+            rule_id="DUP-1",
+            name="One",
+            description="",
+            category="adware",
+            severity=Severity.HIGH,
+            target_class_pattern=".*",
+            target_method="a",
+        )
+        r2 = PatchRule(
+            rule_id="dup-1",
+            name="Two",
+            description="",
+            category="adware",
+            severity=Severity.HIGH,
+            target_class_pattern=".*",
+            target_method="b",
+        )
+        with self.assertRaises(RuleValidationError):
+            validate_rules([r1, r2])
+
+    def test_verification_report_serialization(self):
+        report = VerificationReport(
+            target_directory=Path("/fake/target"),
+            total_files_scanned=3,
+            findings=[
+                ScanFinding(
+                    rule_id="PAIRIP-001",
+                    rule_name="PairIP",
+                    category="anti-tamper",
+                    severity=Severity.CRITICAL,
+                    file_path=Path("A.smali"),
+                    line_number=5,
+                    matched_text="Method: verifySignature",
+                    is_patched=False,
+                )
+            ],
+        )
+        self.assertFalse(report.passed)
+        self.assertEqual(report.unpatched_findings, 1)
+        data = report.to_dict()
+        self.assertFalse(data["passed"])
+        self.assertEqual(data["unpatched_findings"], 1)
 
 
 if __name__ == "__main__":

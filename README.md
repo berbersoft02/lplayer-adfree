@@ -35,8 +35,9 @@ The repository includes a modular Python patch engine (`patch_engine/`) to autom
 ### Usage
 
 ```bash
-# 1. Inspect configured patch rules (filterable by category/severity)
+# 1. Inspect or validate configured patch rules (filterable by category/severity)
 python -m patch_engine rules --min-severity high
+python -m patch_engine rules --validate
 
 # 2. Scan a decompiled smali directory for targets
 python -m patch_engine scan ./decompiled_lplayer/ --category anti-tamper
@@ -47,8 +48,8 @@ python -m patch_engine patch ./decompiled_lplayer/ --dry-run --diff
 # 4. Apply patches with automated backups (.bak) and generate an audit report
 python -m patch_engine patch ./decompiled_lplayer/ --report ./audit_report.md
 
-# 5. Verify that all target signatures are neutralized
-python -m patch_engine verify ./decompiled_lplayer/
+# 5. Verify that all target signatures are neutralized (supports --json)
+python -m patch_engine verify ./decompiled_lplayer/ --json
 
 # 6. Roll back patched files from .smali.bak backups if needed
 python -m patch_engine restore ./decompiled_lplayer/

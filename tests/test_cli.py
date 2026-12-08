@@ -124,6 +124,50 @@ class TestPatchCLI(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Rules file not found", err.getvalue())
 
+    def test_cli_verify_json_and_missing_target_error(self):
+        f_fail = io.StringIO()
+        with redirect_stdout(f_fail):
+            fail_code = main(["verify", str(self.temp_dir), "--json"])
+        self.assertEqual(fail_code, 1)
+        fail_data = json.loads(f_fail.getvalue())
+        self.assertFalse(fail_data["passed"])
+        self.assertGreater(fail_data["unpatched_findings"], 0)
+
+        # Missing target must return exit code 1 with error on stderr
+        err = io.StringIO()
+        with redirect_stderr(err):
+            missing_code = main(["verify", str(self.temp_dir / "nonexistent")])
+        self.assertEqual(missing_code, 1)
+        self.assertIn("Target path not found", err.getvalue())
+
+    def test_cli_patch_json_and_rules_validate(self):
+        f_patch = io.StringIO()
+        with redirect_stdout(f_patch):
+            patch_code = main(["patch", str(self.temp_dir), "--dry-run", "--json"])
+        self.assertEqual(patch_code, 0)
+        patch_data = json.loads(f_patch.getvalue())
+        self.assertTrue(patch_data["dry_run"])
+        self.assertGreater(patch_data["total_changes"], 0)
+
+        f_val = io.StringIO()
+        with redirect_stdout(f_val):
+            val_code = main(["rules", "--validate", "--json"])
+        self.assertEqual(val_code, 0)
+        val_data = json.loads(f_val.getvalue())
+        self.assertTrue(val_data["valid"])
+        self.assertGreater(val_data["rule_count"], 0)
+
+        bad_rules = self.temp_dir / "invalid_rules.json"
+        bad_rules.write_text(
+            '[{"rule_id": "BAD", "name": "Bad", "target_class_pattern": "[", "target_method": "init"}]',
+            encoding="utf-8",
+        )
+        err = io.StringIO()
+        with redirect_stderr(err):
+            bad_code = main(["--rules", str(bad_rules), "rules", "--validate"])
+        self.assertEqual(bad_code, 1)
+        self.assertIn("invalid target_class_pattern", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

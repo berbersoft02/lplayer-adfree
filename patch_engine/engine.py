@@ -11,7 +11,10 @@ from .models import (
     PatchResult,
     RestoreReport,
     RestoreResult,
+    RuleValidationError,
     Severity,
+    VerificationReport,
+    validate_rules,
 )
 from .scanner import SmaliScanner
 from .transformer import SmaliTransformer
@@ -29,15 +32,36 @@ class PatchEngine:
         else:
             default_path = Path(__file__).parent / "rules.json"
             self.rules = self._load_rules(default_path) if default_path.exists() else []
+            validate_rules(self.rules)
 
         self.scanner = SmaliScanner(self.rules)
         self.transformer = SmaliTransformer(self.rules)
 
     @staticmethod
     def _load_rules(rules_path: Path) -> List[PatchRule]:
-        with open(rules_path, "r", encoding="utf-8") as f:
-            raw_rules = json.load(f)
-        return [PatchRule.from_dict(r) for r in raw_rules]
+        try:
+            with open(rules_path, "r", encoding="utf-8") as f:
+                raw_rules = json.load(f)
+        except json.JSONDecodeError as exc:
+            raise RuleValidationError(
+                f"Invalid JSON in rules file '{rules_path}': {exc}"
+            ) from exc
+
+        if not isinstance(raw_rules, list):
+            raise RuleValidationError(
+                f"Rules file '{rules_path}' must contain a JSON array of rule objects."
+            )
+
+        rules = [PatchRule.from_dict(r) for r in raw_rules]
+        validate_rules(rules)
+        return rules
+
+    @staticmethod
+    def _ensure_target_exists(target_dir: Path) -> Path:
+        target_path = Path(target_dir)
+        if not target_path.exists():
+            raise FileNotFoundError(f"Target path not found: {target_path}")
+        return target_path
 
     def filter_rules(
         self,
@@ -80,7 +104,7 @@ class PatchEngine:
         min_severity: Optional[Severity] = None,
     ) -> PatchReport:
         """Performs a read-only scan of smali files in target_dir."""
-        target_path = Path(target_dir)
+        target_path = self._ensure_target_exists(target_dir)
         scanner, _ = self._get_components(categories, rule_ids, min_severity)
         total_files, findings = scanner.scan_directory(target_path)
         return PatchReport(
@@ -101,7 +125,7 @@ class PatchEngine:
         min_severity: Optional[Severity] = None,
     ) -> PatchReport:
         """Applies patch rules to all smali files in target_dir."""
-        target_path = Path(target_dir)
+        target_path = self._ensure_target_exists(target_dir)
         scanner, transformer = self._get_components(categories, rule_ids, min_severity)
         files = scanner.find_smali_files(target_path)
         all_results: List[PatchResult] = []
@@ -145,6 +169,23 @@ class PatchEngine:
             dry_run=dry_run,
         )
 
+    def verify_report(
+        self,
+        target_dir: Path,
+        categories: Optional[Sequence[str]] = None,
+        rule_ids: Optional[Sequence[str]] = None,
+        min_severity: Optional[Severity] = None,
+    ) -> VerificationReport:
+        """Runs post-patch verification and returns a detailed VerificationReport."""
+        target_path = self._ensure_target_exists(target_dir)
+        scanner, _ = self._get_components(categories, rule_ids, min_severity)
+        total_files, findings = scanner.scan_directory(target_path)
+        return VerificationReport(
+            target_directory=target_path,
+            total_files_scanned=total_files,
+            findings=findings,
+        )
+
     def verify(
         self,
         target_dir: Path,
@@ -153,11 +194,12 @@ class PatchEngine:
         min_severity: Optional[Severity] = None,
     ) -> bool:
         """Verifies that all target files in target_dir have zero unpatched findings."""
-        target_path = Path(target_dir)
-        scanner, _ = self._get_components(categories, rule_ids, min_severity)
-        _, findings = scanner.scan_directory(target_path)
-        unpatched = [f for f in findings if not f.is_patched]
-        return len(unpatched) == 0
+        return self.verify_report(
+            target_dir=target_dir,
+            categories=categories,
+            rule_ids=rule_ids,
+            min_severity=min_severity,
+        ).passed
 
     def restore(
         self,

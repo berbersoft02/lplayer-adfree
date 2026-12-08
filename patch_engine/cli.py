@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from .engine import PatchEngine
-from .models import Severity
+from .models import RuleValidationError, Severity
 
 
 def _add_filter_arguments(subparser: argparse.ArgumentParser) -> None:
@@ -60,11 +60,13 @@ def create_parser() -> argparse.ArgumentParser:
     patch_parser.add_argument("--no-backup", action="store_true", help="Do not create .bak backup files")
     patch_parser.add_argument("--diff", action="store_true", help="Print unified diffs for matched transformations")
     patch_parser.add_argument("--report", type=Path, default=None, help="Save report to Markdown or JSON file")
+    patch_parser.add_argument("--json", action="store_true", help="Output results in JSON format")
     _add_filter_arguments(patch_parser)
 
     # Verify command
     verify_parser = subparsers.add_parser("verify", help="Verify that no unpatched threats remain")
     verify_parser.add_argument("target", type=Path, help="Directory or file containing .smali to verify")
+    verify_parser.add_argument("--json", action="store_true", help="Output verification report in JSON format")
     _add_filter_arguments(verify_parser)
 
     # Restore command
@@ -77,6 +79,11 @@ def create_parser() -> argparse.ArgumentParser:
     # Rules command
     rules_parser = subparsers.add_parser("rules", help="List configured patch rules")
     rules_parser.add_argument("--json", action="store_true", help="Output rules in JSON format")
+    rules_parser.add_argument(
+        "--validate",
+        action="store_true",
+        help="Validate rule schema, regex patterns, and strategy compatibility",
+    )
     _add_filter_arguments(rules_parser)
 
     return parser
@@ -88,7 +95,7 @@ def main(args=None) -> int:
 
     try:
         engine = PatchEngine(parsed_args.rules)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, RuleValidationError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
@@ -98,12 +105,16 @@ def main(args=None) -> int:
     min_severity = Severity(min_severity_val) if min_severity_val else None
 
     if parsed_args.command == "scan":
-        report = engine.scan(
-            parsed_args.target,
-            categories=categories,
-            rule_ids=rule_ids,
-            min_severity=min_severity,
-        )
+        try:
+            report = engine.scan(
+                parsed_args.target,
+                categories=categories,
+                rule_ids=rule_ids,
+                min_severity=min_severity,
+            )
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         if getattr(parsed_args, "json", False):
             print(json.dumps(report.to_dict(), indent=2))
         else:
@@ -111,14 +122,18 @@ def main(args=None) -> int:
         return 0
 
     elif parsed_args.command == "patch":
-        report = engine.patch(
-            target_dir=parsed_args.target,
-            dry_run=parsed_args.dry_run,
-            backup=not parsed_args.no_backup,
-            categories=categories,
-            rule_ids=rule_ids,
-            min_severity=min_severity,
-        )
+        try:
+            report = engine.patch(
+                target_dir=parsed_args.target,
+                dry_run=parsed_args.dry_run,
+                backup=not parsed_args.no_backup,
+                categories=categories,
+                rule_ids=rule_ids,
+                min_severity=min_severity,
+            )
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
 
         if parsed_args.report:
             out_path = Path(parsed_args.report)
@@ -127,28 +142,49 @@ def main(args=None) -> int:
                 out_path.write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
             else:
                 out_path.write_text(report.to_markdown(), encoding="utf-8")
-            print(f"Report saved to {out_path}")
+            if not getattr(parsed_args, "json", False):
+                print(f"Report saved to {out_path}")
 
-        print(report.to_markdown())
-        if parsed_args.diff:
-            for result in report.results:
-                if result.diff:
-                    print(f"\n--- Diff ({result.rule_id}) ---\n{result.diff}")
+        if getattr(parsed_args, "json", False):
+            print(json.dumps(report.to_dict(), indent=2))
+        else:
+            print(report.to_markdown())
+            if parsed_args.diff:
+                for result in report.results:
+                    if result.diff:
+                        print(f"\n--- Diff ({result.rule_id}) ---\n{result.diff}")
         return 0
 
     elif parsed_args.command == "verify":
-        passed = engine.verify(
-            parsed_args.target,
-            categories=categories,
-            rule_ids=rule_ids,
-            min_severity=min_severity,
-        )
-        if passed:
+        try:
+            report = engine.verify_report(
+                parsed_args.target,
+                categories=categories,
+                rule_ids=rule_ids,
+                min_severity=min_severity,
+            )
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+
+        if getattr(parsed_args, "json", False):
+            print(json.dumps(report.to_dict(), indent=2))
+            return 0 if report.passed else 1
+
+        if report.passed:
             print(f"VERIFICATION SUCCESS: All files in '{parsed_args.target}' are clean and properly patched.")
             return 0
-        else:
-            print(f"VERIFICATION FAILED: Unpatched vulnerabilities or active threats detected in '{parsed_args.target}'.")
-            return 1
+
+        print(
+            f"VERIFICATION FAILED: {report.unpatched_findings} unpatched finding(s) "
+            f"detected in '{parsed_args.target}'."
+        )
+        for finding in report.unpatched_findings_list:
+            print(
+                f"  - [{finding.severity.value.upper()}] {finding.rule_id} "
+                f"in {finding.file_path.name}:{finding.line_number} ({finding.matched_text})"
+            )
+        return 1
 
     elif parsed_args.command == "restore":
         report = engine.restore(
@@ -169,6 +205,22 @@ def main(args=None) -> int:
             rule_ids=rule_ids,
             min_severity=min_severity,
         )
+        if getattr(parsed_args, "validate", False):
+            if getattr(parsed_args, "json", False):
+                print(
+                    json.dumps(
+                        {
+                            "valid": True,
+                            "rule_count": len(active_rules),
+                            "rule_ids": [r.rule_id for r in active_rules],
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                print(f"RULES VALIDATION SUCCESS: {len(active_rules)} rule(s) validated.")
+            return 0
+
         if getattr(parsed_args, "json", False):
             print(json.dumps([r.to_dict() for r in active_rules], indent=2))
         else:
