@@ -9,6 +9,9 @@ from .models import (
     PatchReport,
     RestoreResult,
     RestoreReport,
+    VerificationReport,
+    RuleValidationError,
+    validate_rules,
 )
 from .scanner import SmaliScanner
 from .transformer import SmaliTransformer
@@ -25,6 +28,9 @@ __all__ = [
     "PatchReport",
     "RestoreResult",
     "RestoreReport",
+    "VerificationReport",
+    "RuleValidationError",
+    "validate_rules",
     "SmaliScanner",
     "SmaliTransformer",
     "PatchEngine",

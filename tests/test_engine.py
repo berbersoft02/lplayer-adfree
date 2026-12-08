@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 from patch_engine.engine import PatchEngine
-from patch_engine.models import Severity
+from patch_engine.models import RuleValidationError, Severity
 
 
 class TestPatchEngine(unittest.TestCase):
@@ -115,6 +115,38 @@ class TestPatchEngine(unittest.TestCase):
         self.assertGreater(clean_restore.restored_count, 0)
         self.assertEqual(len(list(self.temp_dir.glob("*.smali.bak"))), 0)
         self.assertFalse(self.engine.verify(self.temp_dir))
+
+    def test_missing_target_directory_raises_file_not_found(self):
+        missing_dir = self.temp_dir / "does_not_exist"
+        with self.assertRaises(FileNotFoundError):
+            self.engine.scan(missing_dir)
+        with self.assertRaises(FileNotFoundError):
+            self.engine.patch(missing_dir)
+        with self.assertRaises(FileNotFoundError):
+            self.engine.verify(missing_dir)
+        with self.assertRaises(FileNotFoundError):
+            self.engine.verify_report(missing_dir)
+
+    def test_invalid_rules_json_raises_rule_validation_error(self):
+        bad_json = self.temp_dir / "bad_rules.json"
+        bad_json.write_text("{not valid json", encoding="utf-8")
+        with self.assertRaises(RuleValidationError):
+            PatchEngine(bad_json)
+
+        non_list = self.temp_dir / "non_list_rules.json"
+        non_list.write_text('{"rule_id": "X"}', encoding="utf-8")
+        with self.assertRaises(RuleValidationError):
+            PatchEngine(non_list)
+
+    def test_verify_report_details(self):
+        pre_report = self.engine.verify_report(self.temp_dir)
+        self.assertFalse(pre_report.passed)
+        self.assertGreater(pre_report.unpatched_findings, 0)
+
+        self.engine.patch(self.temp_dir, dry_run=False, backup=False)
+        post_report = self.engine.verify_report(self.temp_dir)
+        self.assertTrue(post_report.passed)
+        self.assertEqual(post_report.unpatched_findings, 0)
 
 
 if __name__ == "__main__":

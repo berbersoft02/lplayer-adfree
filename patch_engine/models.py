@@ -2,9 +2,14 @@
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Sequence
 import json
+import re
 from pathlib import Path
+
+
+class RuleValidationError(ValueError):
+    """Raised when a patch rule or ruleset fails schema or regex validation."""
 
 
 class PatchStrategy(str, Enum):
@@ -56,19 +61,113 @@ class PatchRule:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "PatchRule":
-        return cls(
-            rule_id=data["rule_id"],
-            name=data["name"],
-            description=data.get("description", ""),
-            category=data.get("category", "adware"),
-            severity=Severity(data.get("severity", "high")),
-            target_class_pattern=data["target_class_pattern"],
+        if not isinstance(data, dict):
+            raise RuleValidationError("Each rule entry must be a JSON object.")
+
+        missing = [
+            key for key in ("rule_id", "name", "target_class_pattern") if key not in data
+        ]
+        if missing:
+            raise RuleValidationError(
+                f"Rule entry is missing required field(s): {', '.join(missing)}"
+            )
+
+        try:
+            severity = Severity(data.get("severity", "high"))
+        except ValueError as exc:
+            raise RuleValidationError(
+                f"Rule '{data.get('rule_id', '?')}' has invalid severity: {data.get('severity')}"
+            ) from exc
+
+        try:
+            strategy = PatchStrategy(data.get("strategy", "stub_return_void"))
+        except ValueError as exc:
+            raise RuleValidationError(
+                f"Rule '{data.get('rule_id', '?')}' has invalid strategy: {data.get('strategy')}"
+            ) from exc
+
+        replacement_instructions = data.get("replacement_instructions")
+        if replacement_instructions is not None and (
+            not isinstance(replacement_instructions, list)
+            or not all(isinstance(line, str) for line in replacement_instructions)
+        ):
+            raise RuleValidationError(
+                f"Rule '{data.get('rule_id', '?')}' replacement_instructions must be a list of strings."
+            )
+
+        rule = cls(
+            rule_id=str(data["rule_id"]),
+            name=str(data["name"]),
+            description=str(data.get("description", "")),
+            category=str(data.get("category", "adware")),
+            severity=severity,
+            target_class_pattern=str(data["target_class_pattern"]),
             target_method=data.get("target_method"),
             target_signature=data.get("target_signature"),
             target_return_type=data.get("target_return_type"),
-            strategy=PatchStrategy(data.get("strategy", "stub_return_void")),
-            replacement_instructions=data.get("replacement_instructions"),
+            strategy=strategy,
+            replacement_instructions=replacement_instructions,
         )
+        rule.validate()
+        return rule
+
+    def validate(self) -> None:
+        """Validates rule fields, regex patterns, and strategy compatibility."""
+        if not self.rule_id or not self.rule_id.strip():
+            raise RuleValidationError("Rule 'rule_id' must be a non-empty string.")
+        if not self.name or not self.name.strip():
+            raise RuleValidationError(f"Rule '{self.rule_id}' must have a non-empty 'name'.")
+        if not self.category or not self.category.strip():
+            raise RuleValidationError(
+                f"Rule '{self.rule_id}' must have a non-empty 'category'."
+            )
+        if not self.target_class_pattern or not self.target_class_pattern.strip():
+            raise RuleValidationError(
+                f"Rule '{self.rule_id}' must define 'target_class_pattern'."
+            )
+        if not self.target_method and not self.target_signature:
+            raise RuleValidationError(
+                f"Rule '{self.rule_id}' must specify either 'target_method' or 'target_signature'."
+            )
+
+        try:
+            re.compile(self.target_class_pattern)
+        except re.error as exc:
+            raise RuleValidationError(
+                f"Rule '{self.rule_id}' has invalid target_class_pattern regex: {exc}"
+            ) from exc
+
+        if self.target_method:
+            try:
+                re.compile(f"^(?:{self.target_method})$")
+            except re.error as exc:
+                raise RuleValidationError(
+                    f"Rule '{self.rule_id}' has invalid target_method regex: {exc}"
+                ) from exc
+
+        if self.target_signature:
+            try:
+                re.compile(self.target_signature)
+            except re.error as exc:
+                raise RuleValidationError(
+                    f"Rule '{self.rule_id}' has invalid target_signature regex: {exc}"
+                ) from exc
+
+        if self.target_return_type:
+            try:
+                re.compile(f"^(?:{self.target_return_type})$")
+            except re.error as exc:
+                raise RuleValidationError(
+                    f"Rule '{self.rule_id}' has invalid target_return_type regex: {exc}"
+                ) from exc
+
+            # When target_return_type is a concrete Smali descriptor, verify strategy compatibility
+            if re.fullmatch(r"\[*(?:[VZBSCIJFD]|L[a-zA-Z0-9_/$]+;)", self.target_return_type):
+                if not self.is_compatible_with_return_type(self.target_return_type):
+                    raise RuleValidationError(
+                        f"Rule '{self.rule_id}' strategy '{self.strategy.value}' is incompatible "
+                        f"with target_return_type '{self.target_return_type}'."
+                    )
 
     def to_dict(self) -> Dict[str, Any]:
         """Serializes rule metadata to a JSON-compatible dictionary."""
@@ -272,3 +371,61 @@ class RestoreReport:
                     f"| `{r.backup_path.name}` | `{r.target_path.name}` | {status} | {r.message} |"
                 )
         return "\n".join(lines)
+
+
+@dataclass
+class VerificationReport:
+    """Summary report for a post-patch verification run."""
+    target_directory: Path
+    total_files_scanned: int = 0
+    findings: List[ScanFinding] = field(default_factory=list)
+
+    @property
+    def total_findings(self) -> int:
+        return len(self.findings)
+
+    @property
+    def unpatched_findings_list(self) -> List[ScanFinding]:
+        return [f for f in self.findings if not f.is_patched]
+
+    @property
+    def unpatched_findings(self) -> int:
+        return len(self.unpatched_findings_list)
+
+    @property
+    def passed(self) -> bool:
+        return self.unpatched_findings == 0
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serializes verification results to a JSON-compatible dictionary."""
+        return {
+            "target_directory": str(self.target_directory),
+            "passed": self.passed,
+            "total_files_scanned": self.total_files_scanned,
+            "total_findings": self.total_findings,
+            "unpatched_findings": self.unpatched_findings,
+            "findings": [
+                {
+                    "rule_id": f.rule_id,
+                    "rule_name": f.rule_name,
+                    "category": f.category,
+                    "severity": f.severity.value,
+                    "file_path": str(f.file_path),
+                    "line_number": f.line_number,
+                    "matched_text": f.matched_text,
+                    "is_patched": f.is_patched,
+                }
+                for f in self.findings
+            ],
+        }
+
+
+def validate_rules(rules: Sequence[PatchRule]) -> None:
+    """Validates every rule in a sequence and enforces unique rule IDs."""
+    seen_ids: set[str] = set()
+    for rule in rules:
+        rule.validate()
+        normalized_id = rule.rule_id.strip().upper()
+        if normalized_id in seen_ids:
+            raise RuleValidationError(f"Duplicate rule_id detected: '{rule.rule_id}'.")
+        seen_ids.add(normalized_id)

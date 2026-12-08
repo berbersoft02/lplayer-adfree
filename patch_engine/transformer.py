@@ -64,8 +64,8 @@ class SmaliTransformer:
         in_target_method = False
         method_lines: List[str] = []
         method_name = ""
+        matched_methods: List[str] = []
         changes_count = 0
-        diff_text = None
 
         for line in lines:
             stripped = line.strip()
@@ -91,15 +91,7 @@ class SmaliTransformer:
 
                     if orig_method_block != patched_method_block:
                         changes_count += 1
-                        diff_text = "\n".join(
-                            difflib.unified_diff(
-                                orig_method_block.splitlines(),
-                                patched_method_block.splitlines(),
-                                fromfile=f"a/{file_path.name}",
-                                tofile=f"b/{file_path.name}",
-                                lineterm="",
-                            )
-                        )
+                        matched_methods.append(method_name)
                     output_lines.extend(patched_method_block.splitlines())
                     method_lines = []
                 continue
@@ -110,12 +102,29 @@ class SmaliTransformer:
         if has_trailing_newline:
             new_content += "\n"
         if changes_count > 0:
+            diff_text = "\n".join(
+                difflib.unified_diff(
+                    lines,
+                    output_lines,
+                    fromfile=f"a/{file_path.name}",
+                    tofile=f"b/{file_path.name}",
+                    lineterm="",
+                )
+            )
+            if len(matched_methods) == 1:
+                summary_msg = f"Stubbed method '{matched_methods[0]}' using strategy '{rule.strategy.value}'"
+            else:
+                method_list = ", ".join(matched_methods)
+                summary_msg = (
+                    f"Stubbed {len(matched_methods)} methods ({method_list}) "
+                    f"using strategy '{rule.strategy.value}'"
+                )
             result = PatchResult(
                 file_path=file_path,
                 rule_id=rule.rule_id,
                 success=True,
                 changes_made=changes_count,
-                message=f"Stubbed method '{method_name}' using strategy '{rule.strategy.value}'",
+                message=summary_msg,
                 diff=diff_text,
             )
             return new_content, result
@@ -132,18 +141,39 @@ class SmaliTransformer:
         header_line = method_lines[0]
         end_line = method_lines[-1]
 
-        # Preserve annotations if any
+        # Preserve method-level annotations while skipping .param-scoped annotations.
         annotations: List[str] = []
-        in_annotation = False
+        annotation_depth = 0
+        skip_param_annotation = False
+        just_saw_param = False
         for l in method_lines[1:-1]:
             s = l.strip()
+            if s.startswith(".param"):
+                just_saw_param = True
+                continue
+            if s.startswith(".end param"):
+                just_saw_param = False
+                continue
+
             if s.startswith(".annotation"):
-                in_annotation = True
-                annotations.append(l)
-            elif in_annotation:
-                annotations.append(l)
+                if annotation_depth == 0 and just_saw_param:
+                    skip_param_annotation = True
+                annotation_depth += 1
+                if not skip_param_annotation:
+                    annotations.append(l)
+                continue
+
+            if annotation_depth > 0:
+                if not skip_param_annotation:
+                    annotations.append(l)
                 if s.startswith(".end annotation"):
-                    in_annotation = False
+                    annotation_depth -= 1
+                    if annotation_depth == 0:
+                        skip_param_annotation = False
+                continue
+
+            if s and not s.startswith("#"):
+                just_saw_param = False
 
         stub_body: List[str] = []
 

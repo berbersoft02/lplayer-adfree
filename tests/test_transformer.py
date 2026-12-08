@@ -149,6 +149,52 @@ class TestSmaliTransformer(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertIn("# [PATCHED: commented] invoke-static {}, Lcom/analytics/Tracker;->ping()V", transformed)
 
+    def test_multi_method_rule_aggregates_diff_and_preserves_method_annotations(self):
+        file_path = self.fixtures_dir / "AdHelper.smali"
+        content = file_path.read_text(encoding="utf-8")
+
+        new_content, results = self.transformer.transform_content(content, file_path)
+        self.assertEqual(len(results), 1)
+        res = results[0]
+        self.assertEqual(res.rule_id, "GMA-002")
+        self.assertEqual(res.changes_made, 2)
+        self.assertIn("loadAd", res.message)
+        self.assertIn("showInterstitial", res.message)
+        self.assertIsNotNone(res.diff)
+        self.assertIn("InterstitialAd;->load", res.diff)
+        self.assertIn("AdHelper;->loadAd", res.diff)
+
+        # Ensure parameter annotations are not orphaned while method annotations are kept
+        rule = PatchRule(
+            rule_id="ANN-001",
+            name="Stub annotated method",
+            description="",
+            category="adware",
+            severity=Severity.HIGH,
+            target_class_pattern=".*AnnTarget.*",
+            target_method="init",
+            strategy=PatchStrategy.STUB_RETURN_VOID,
+        )
+        t = SmaliTransformer([rule])
+        annotated_src = (
+            ".class public Lcom/lplayer/AnnTarget;\n"
+            ".method public init(Landroid/content/Context;)V\n"
+            "    .locals 1\n"
+            "    .param p1, \"ctx\"    # Landroid/content/Context;\n"
+            "        .annotation build Landroidx/annotation/NonNull;\n"
+            "        .end annotation\n"
+            "    .end param\n"
+            "    .annotation runtime Ljava/lang/Deprecated;\n"
+            "    .end annotation\n"
+            "    invoke-static {}, Lcom/ads/Sdk;->start()V\n"
+            "    return-void\n"
+            ".end method\n"
+        )
+        out, ann_results = t.transform_content(annotated_src, Path("AnnTarget.smali"))
+        self.assertEqual(len(ann_results), 1)
+        self.assertIn(".annotation runtime Ljava/lang/Deprecated;", out)
+        self.assertNotIn("Landroidx/annotation/NonNull;", out)
+
 
 if __name__ == "__main__":
     unittest.main()
