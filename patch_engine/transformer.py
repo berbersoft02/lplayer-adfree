@@ -10,6 +10,7 @@ from .scanner import (
     METHOD_DEF_REGEX,
     END_METHOD_REGEX,
     CLASS_DEF_REGEX,
+    is_method_already_patched,
     matches_class_pattern,
     matches_method_signature,
 )
@@ -73,8 +74,11 @@ class SmaliTransformer:
 
             if m_def:
                 candidate_name = m_def.group("name")
+                candidate_params = m_def.group("params")
                 candidate_return = m_def.group("return")
-                if matches_method_signature(rule, candidate_name, candidate_return):
+                if matches_method_signature(
+                    rule, candidate_name, candidate_return, candidate_params
+                ):
                     in_target_method = True
                     method_name = candidate_name
                     method_lines = [line]
@@ -85,14 +89,18 @@ class SmaliTransformer:
                 if END_METHOD_REGEX.match(stripped):
                     in_target_method = False
                     orig_method_block = "\n".join(method_lines)
-                    patched_method_block = self._generate_stubbed_method(
-                        method_lines, rule.strategy, rule.replacement_instructions
-                    )
-
-                    if orig_method_block != patched_method_block:
-                        changes_count += 1
-                        matched_methods.append(method_name)
-                    output_lines.extend(patched_method_block.splitlines())
+                    if is_method_already_patched(
+                        orig_method_block, rule.strategy, rule.replacement_instructions
+                    ):
+                        output_lines.extend(method_lines)
+                    else:
+                        patched_method_block = self._generate_stubbed_method(
+                            method_lines, rule.strategy, rule.replacement_instructions
+                        )
+                        if orig_method_block != patched_method_block:
+                            changes_count += 1
+                            matched_methods.append(method_name)
+                        output_lines.extend(patched_method_block.splitlines())
                     method_lines = []
                 continue
 

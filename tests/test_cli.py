@@ -168,6 +168,54 @@ class TestPatchCLI(unittest.TestCase):
         self.assertEqual(bad_code, 1)
         self.assertIn("invalid target_class_pattern", err.getvalue())
 
+    def test_cli_exclude_rule_scan_fail_on_unpatched_and_reports(self):
+        scan_report_path = self.temp_dir / "reports" / "scan.md"
+        scan_out = io.StringIO()
+        with redirect_stdout(scan_out):
+            fail_scan_code = main([
+                "scan",
+                str(self.temp_dir),
+                "--fail-on-unpatched",
+                "--exclude-rule",
+                "PAIRIP-002",
+                "--report",
+                str(scan_report_path),
+            ])
+        self.assertEqual(fail_scan_code, 1)
+        self.assertTrue(scan_report_path.exists())
+        scan_md = scan_report_path.read_text(encoding="utf-8")
+        self.assertNotIn("PAIRIP-002", scan_md)
+        self.assertIn("PAIRIP-001", scan_md)
+
+        with redirect_stdout(io.StringIO()):
+            main(["patch", str(self.temp_dir), "--exclude-rule", "PAIRIP-002"])
+
+        verify_report_path = self.temp_dir / "reports" / "verify.md"
+        verify_out = io.StringIO()
+        with redirect_stdout(verify_out):
+            verify_code = main([
+                "verify",
+                str(self.temp_dir),
+                "--exclude-rule",
+                "PAIRIP-002",
+                "--report",
+                str(verify_report_path),
+            ])
+        self.assertEqual(verify_code, 0)
+        self.assertTrue(verify_report_path.exists())
+        self.assertIn("# Smali Verification Report", verify_report_path.read_text(encoding="utf-8"))
+
+        # Scan with --fail-on-unpatched and same exclusion now succeeds with exit code 0
+        with redirect_stdout(io.StringIO()):
+            pass_scan_code = main([
+                "scan",
+                str(self.temp_dir),
+                "--fail-on-unpatched",
+                "--exclude-rule",
+                "PAIRIP-002",
+            ])
+        self.assertEqual(pass_scan_code, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

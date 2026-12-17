@@ -131,6 +131,76 @@ class TestSmaliScanner(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir)
 
+    def test_target_params_overload_matching_and_custom_stub_verification(self):
+        temp_dir = Path(tempfile.mkdtemp(prefix="test_scanner_params_"))
+        try:
+            smali_file = temp_dir / "OverloadAdSdk.smali"
+            smali_file.write_text(
+                "\n".join([
+                    ".class public Lcom/example/OverloadAdSdk;",
+                    ".super Ljava/lang/Object;",
+                    ".method public static init()V",
+                    "    .locals 0",
+                    "    invoke-static {}, Lcom/example/Other;->boot()V",
+                    "    return-void",
+                    ".end method",
+                    ".method public static init(Landroid/content/Context;)V",
+                    "    .locals 1",
+                    "    .line 42",
+                    "    .prologue",
+                    "    const/4 v0, 0x0",
+                    "    invoke-static {p0}, Lcom/example/Other;->track(Landroid/content/Context;)V",
+                    "    return-void",
+                    ".end method",
+                    ".method public static getStatus()I",
+                    "    .locals 1",
+                    "    .line 55",
+                    "    .prologue",
+                    "    const/4 v0, 0x7",
+                    "    return v0",
+                    ".end method",
+                ]),
+                encoding="utf-8",
+            )
+            rules = [
+                PatchRule(
+                    rule_id="OVERLOAD-CTX",
+                    name="Stub Context overload only",
+                    description="",
+                    category="adware",
+                    severity=Severity.HIGH,
+                    target_class_pattern=".*OverloadAdSdk.*",
+                    target_method="init",
+                    target_params=r"Landroid/content/Context;",
+                    strategy=PatchStrategy.STUB_RETURN_VOID,
+                ),
+                PatchRule(
+                    rule_id="CUSTOM-STATUS",
+                    name="Custom status return",
+                    description="",
+                    category="adware",
+                    severity=Severity.MEDIUM,
+                    target_class_pattern=".*OverloadAdSdk.*",
+                    target_method="getStatus",
+                    strategy=PatchStrategy.STUB_RETURN_VOID,
+                    replacement_instructions=[
+                        "    .locals 1",
+                        "    const/4 v0, 0x7",
+                        "    return v0",
+                    ],
+                ),
+            ]
+            scanner = SmaliScanner(rules)
+            findings = scanner.scan_file(smali_file)
+            self.assertEqual(len(findings), 2)
+            by_id = {f.rule_id: f for f in findings}
+            self.assertFalse(by_id["OVERLOAD-CTX"].is_patched)
+            # Line 8 is init(Landroid/content/Context;)V, not line 3 init()V
+            self.assertEqual(by_id["OVERLOAD-CTX"].line_number, 8)
+            self.assertTrue(by_id["CUSTOM-STATUS"].is_patched)
+        finally:
+            shutil.rmtree(temp_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

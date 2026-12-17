@@ -3,7 +3,7 @@
 import os
 import re
 from pathlib import Path
-from typing import List, Optional, Tuple, Iterator
+from typing import List, Optional, Sequence, Tuple, Iterator
 import json
 
 from .models import PatchRule, ScanFinding, Severity, PatchStrategy
@@ -28,15 +28,110 @@ def matches_class_pattern(pattern: str, class_desc: str, file_path: Path) -> boo
     return False
 
 
-def matches_method_signature(rule: PatchRule, method_name: str, return_type: str) -> bool:
-    """Checks if a Smali method name and return type match a rule and its strategy."""
+def matches_method_signature(
+    rule: PatchRule,
+    method_name: str,
+    return_type: str,
+    method_params: str = "",
+) -> bool:
+    """Checks if a Smali method name, parameter list, and return type match a rule."""
     if not rule.target_method:
         return False
     if not re.search(f"^(?:{rule.target_method})$", method_name):
         return False
+    if rule.target_params is not None and not re.search(
+        f"^(?:{rule.target_params})$", method_params
+    ):
+        return False
     if rule.target_return_type and not re.search(f"^(?:{rule.target_return_type})$", return_type):
         return False
     return rule.is_compatible_with_return_type(return_type)
+
+
+def extract_method_body_instructions(method_content: str) -> List[str]:
+    """Extracts stripped executable instructions and register directives from a method block."""
+    body: List[str] = []
+    annotation_depth = 0
+    in_param_block = False
+
+    for raw_line in method_content.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith(".method") or stripped.startswith(".end method"):
+            continue
+        if stripped.startswith(".param"):
+            in_param_block = True
+            continue
+        if stripped.startswith(".end param"):
+            in_param_block = False
+            continue
+        if stripped.startswith(".annotation"):
+            annotation_depth += 1
+            continue
+        if annotation_depth > 0:
+            if stripped.startswith(".end annotation"):
+                annotation_depth -= 1
+            continue
+        if in_param_block:
+            continue
+        if stripped.startswith((".line ", ".prologue", ".local ", ".end local", ".restart local")):
+            continue
+        body.append(stripped)
+
+    return body
+
+
+def is_method_already_patched(
+    method_content: str,
+    strategy: PatchStrategy,
+    replacement_instructions: Optional[Sequence[str]] = None,
+) -> bool:
+    """Determines whether a Smali method body already matches the patched target state."""
+    body = extract_method_body_instructions(method_content)
+
+    if replacement_instructions:
+        expected = [
+            line.strip()
+            for line in replacement_instructions
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        if not expected:
+            return False
+        if any(line.startswith((".locals", ".registers")) for line in expected):
+            return body == expected
+        exec_body = [line for line in body if not line.startswith((".locals", ".registers"))]
+        return exec_body == expected
+
+    exec_lines = [line for line in body if not line.startswith((".locals", ".registers"))]
+
+    if strategy == PatchStrategy.STUB_RETURN_VOID:
+        return exec_lines == ["return-void"]
+    if strategy == PatchStrategy.STUB_RETURN_BOOL_TRUE:
+        return (
+            len(exec_lines) == 2
+            and "0x1" in exec_lines[0]
+            and ("const/4" in exec_lines[0] or "const" in exec_lines[0])
+            and exec_lines[1].startswith("return")
+            and exec_lines[1] != "return-void"
+        )
+    if strategy == PatchStrategy.STUB_RETURN_BOOL_FALSE:
+        return (
+            len(exec_lines) == 2
+            and "0x0" in exec_lines[0]
+            and ("const/4" in exec_lines[0] or "const" in exec_lines[0])
+            and exec_lines[1].startswith("return")
+            and exec_lines[1] != "return-void"
+        )
+    if strategy == PatchStrategy.STUB_RETURN_NULL:
+        return (
+            len(exec_lines) == 2
+            and "0x0" in exec_lines[0]
+            and ("const/4" in exec_lines[0] or "const" in exec_lines[0])
+            and exec_lines[1].startswith("return-object")
+        )
+
+    return False
 
 
 class SmaliScanner:
@@ -86,6 +181,7 @@ class SmaliScanner:
         lines = content.splitlines()
 
         current_method = None
+        current_params = ""
         current_return_type = ""
         method_lines: List[str] = []
         method_start_idx = 0
@@ -97,6 +193,7 @@ class SmaliScanner:
             m_def = METHOD_DEF_REGEX.match(stripped)
             if m_def:
                 current_method = m_def.group("name")
+                current_params = m_def.group("params")
                 current_return_type = m_def.group("return")
                 method_start_idx = idx
                 method_lines = [stripped]
@@ -111,12 +208,14 @@ class SmaliScanner:
                         file_path=file_path,
                         class_desc=class_desc,
                         method_name=current_method,
+                        method_params=current_params,
                         method_return_type=current_return_type,
                         method_start_idx=method_start_idx,
                         method_content=method_content,
                         findings=findings,
                     )
                     current_method = None
+                    current_params = ""
                     current_return_type = ""
                     method_lines = []
 
@@ -136,6 +235,7 @@ class SmaliScanner:
         file_path: Path,
         class_desc: str,
         method_name: str,
+        method_params: str,
         method_return_type: str,
         method_start_idx: int,
         method_content: str,
@@ -149,11 +249,15 @@ class SmaliScanner:
             if not matches_class_pattern(rule.target_class_pattern, class_desc, file_path):
                 continue
 
-            if not matches_method_signature(rule, method_name, method_return_type):
+            if not matches_method_signature(
+                rule, method_name, method_return_type, method_params
+            ):
                 continue
 
             # Check if already patched
-            is_patched = self._is_method_already_patched(method_content, rule.strategy)
+            is_patched = self._is_method_already_patched(
+                method_content, rule.strategy, rule.replacement_instructions
+            )
 
             findings.append(
                 ScanFinding(
@@ -178,7 +282,7 @@ class SmaliScanner:
     ) -> None:
         """Checks single-line signature rules like System.exit or Process.killProcess."""
         for rule in self.rules:
-            if not rule.target_signature:
+            if rule.target_method or not rule.target_signature:
                 continue
 
             if not matches_class_pattern(rule.target_class_pattern, class_desc, file_path):
@@ -200,36 +304,16 @@ class SmaliScanner:
                     )
                 )
 
-    def _is_method_already_patched(self, method_content: str, strategy: PatchStrategy) -> bool:
+    def _is_method_already_patched(
+        self,
+        method_content: str,
+        strategy: PatchStrategy,
+        replacement_instructions: Optional[Sequence[str]] = None,
+    ) -> bool:
         """Determines if method already exhibits patched bytecode."""
-        lines = [l.strip() for l in method_content.splitlines() if l.strip() and not l.strip().startswith("#")]
-        # Filter headers and annotations
-        body = [
-            l for l in lines
-            if not l.startswith(".method")
-            and not l.startswith(".end")
-            and not l.startswith(".annotation")
-            and not l.startswith(".end annotation")
-        ]
-
-        if strategy == PatchStrategy.STUB_RETURN_VOID:
-            # Check for: .locals 0 \n return-void
-            return any(l == "return-void" for l in body) and len(body) <= 3
-        elif strategy == PatchStrategy.STUB_RETURN_BOOL_TRUE:
-            # Check for: const/4 vx, 0x1 \n return vx
-            has_const = any("0x1" in l and ("const/4" in l or "const" in l) for l in body)
-            has_return = any(l.startswith("return") and l != "return-void" for l in body)
-            return has_const and has_return and len(body) <= 4
-        elif strategy == PatchStrategy.STUB_RETURN_BOOL_FALSE:
-            has_const = any("0x0" in l and ("const/4" in l or "const" in l) for l in body)
-            has_return = any(l.startswith("return") and l != "return-void" for l in body)
-            return has_const and has_return and len(body) <= 4
-        elif strategy == PatchStrategy.STUB_RETURN_NULL:
-            has_const = any("0x0" in l and ("const/4" in l or "const" in l) for l in body)
-            has_return = any(l.startswith("return-object") for l in body)
-            return has_const and has_return and len(body) <= 4
-
-        return False
+        return is_method_already_patched(
+            method_content, strategy, replacement_instructions
+        )
 
     def scan_directory(self, target_dir: Path) -> Tuple[int, List[ScanFinding]]:
         """Scans all smali files in target directory and aggregates findings."""

@@ -54,6 +54,7 @@ class PatchRule:
     severity: Severity
     target_class_pattern: str
     target_method: Optional[str] = None
+    target_params: Optional[str] = None
     target_signature: Optional[str] = None
     target_return_type: Optional[str] = None
     strategy: PatchStrategy = PatchStrategy.STUB_RETURN_VOID
@@ -95,6 +96,12 @@ class PatchRule:
                 f"Rule '{data.get('rule_id', '?')}' replacement_instructions must be a list of strings."
             )
 
+        target_params = data.get("target_params")
+        if target_params is not None and not isinstance(target_params, str):
+            raise RuleValidationError(
+                f"Rule '{data.get('rule_id', '?')}' target_params must be a string."
+            )
+
         rule = cls(
             rule_id=str(data["rule_id"]),
             name=str(data["name"]),
@@ -103,6 +110,7 @@ class PatchRule:
             severity=severity,
             target_class_pattern=str(data["target_class_pattern"]),
             target_method=data.get("target_method"),
+            target_params=target_params,
             target_signature=data.get("target_signature"),
             target_return_type=data.get("target_return_type"),
             strategy=strategy,
@@ -145,6 +153,18 @@ class PatchRule:
                     f"Rule '{self.rule_id}' has invalid target_method regex: {exc}"
                 ) from exc
 
+        if self.target_params is not None:
+            if not self.target_method:
+                raise RuleValidationError(
+                    f"Rule '{self.rule_id}' cannot define 'target_params' without 'target_method'."
+                )
+            try:
+                re.compile(f"^(?:{self.target_params})$")
+            except re.error as exc:
+                raise RuleValidationError(
+                    f"Rule '{self.rule_id}' has invalid target_params regex: {exc}"
+                ) from exc
+
         if self.target_signature:
             try:
                 re.compile(self.target_signature)
@@ -179,6 +199,7 @@ class PatchRule:
             "severity": self.severity.value,
             "target_class_pattern": self.target_class_pattern,
             "target_method": self.target_method,
+            "target_params": self.target_params,
             "target_signature": self.target_signature,
             "target_return_type": self.target_return_type,
             "strategy": self.strategy.value,
@@ -293,12 +314,7 @@ class PatchReport:
         if not self.findings:
             lines.append("No active or unpatched signatures detected.")
         else:
-            lines.append("| Severity | Rule ID | Category | File | Line | Status |")
-            lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
-            for f in self.findings:
-                status = "Patched" if f.is_patched else "**Unpatched**"
-                rel_path = f.file_path.name
-                lines.append(f"| {f.severity.value.upper()} | `{f.rule_id}` | {f.category} | `{rel_path}` | {f.line_number} | {status} |")
+            lines.extend(_format_findings_table(self.findings))
 
         if self.results:
             lines.append("")
@@ -418,6 +434,38 @@ class VerificationReport:
                 for f in self.findings
             ],
         }
+
+    def to_markdown(self) -> str:
+        """Formats the verification report as Markdown."""
+        status_label = "PASS" if self.passed else "FAIL"
+        lines = [
+            "# Smali Verification Report",
+            f"- **Target Directory:** `{self.target_directory}`",
+            f"- **Status:** `{status_label}`",
+            f"- **Files Scanned:** {self.total_files_scanned}",
+            f"- **Findings Detected:** {self.total_findings} ({self.unpatched_findings} unpatched)",
+            "",
+            "## Verification Findings",
+        ]
+        if not self.findings:
+            lines.append("No target signatures detected.")
+        else:
+            lines.extend(_format_findings_table(self.findings))
+        return "\n".join(lines)
+
+
+def _format_findings_table(findings: Sequence[ScanFinding]) -> List[str]:
+    """Formats a sequence of ScanFinding objects as a Markdown table."""
+    lines = [
+        "| Severity | Rule ID | Category | File | Line | Status |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for f in findings:
+        status = "Patched" if f.is_patched else "**Unpatched**"
+        lines.append(
+            f"| {f.severity.value.upper()} | `{f.rule_id}` | {f.category} | `{f.file_path.name}` | {f.line_number} | {status} |"
+        )
+    return lines
 
 
 def validate_rules(rules: Sequence[PatchRule]) -> None:
