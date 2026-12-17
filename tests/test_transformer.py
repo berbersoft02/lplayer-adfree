@@ -195,6 +195,63 @@ class TestSmaliTransformer(unittest.TestCase):
         self.assertIn(".annotation runtime Ljava/lang/Deprecated;", out)
         self.assertNotIn("Landroidx/annotation/NonNull;", out)
 
+    def test_target_params_patches_only_matching_overload_and_custom_stub_idempotency(self):
+        rules = [
+            PatchRule(
+                rule_id="OVERLOAD-001",
+                name="Patch Context overload",
+                description="",
+                category="adware",
+                severity=Severity.HIGH,
+                target_class_pattern=".*OverloadSdk.*",
+                target_method="init",
+                target_params=r"Landroid/content/Context;",
+                strategy=PatchStrategy.STUB_RETURN_VOID,
+            ),
+            PatchRule(
+                rule_id="CUSTOM-001",
+                name="Custom stub instructions",
+                description="",
+                category="anti-tamper",
+                severity=Severity.HIGH,
+                target_class_pattern=".*OverloadSdk.*",
+                target_method="getCode",
+                strategy=PatchStrategy.STUB_RETURN_VOID,
+                replacement_instructions=[
+                    "    .locals 1",
+                    "    const/4 v0, 0x2",
+                    "    return v0",
+                ],
+            ),
+        ]
+        transformer = SmaliTransformer(rules)
+        source = (
+            ".class public Lcom/lplayer/OverloadSdk;\n"
+            ".method public static init()V\n"
+            "    .locals 0\n"
+            "    invoke-static {}, Lcom/lplayer/Core;->keepMe()V\n"
+            "    return-void\n"
+            ".end method\n\n"
+            ".method public static init(Landroid/content/Context;)V\n"
+            "    .locals 0\n"
+            "    invoke-static {p0}, Lcom/ads/Sdk;->boot(Landroid/content/Context;)V\n"
+            "    return-void\n"
+            ".end method\n\n"
+            ".method public static getCode()I\n"
+            "    .locals 1\n"
+            "    .line 12\n"
+            "    .prologue\n"
+            "    const/4 v0, 0x2\n"
+            "    return v0\n"
+            ".end method\n"
+        )
+        out, results = transformer.transform_content(source, Path("OverloadSdk.smali"))
+        self.assertEqual([r.rule_id for r in results], ["OVERLOAD-001"])
+        self.assertIn("Lcom/lplayer/Core;->keepMe()V", out)
+        self.assertNotIn("Lcom/ads/Sdk;->boot", out)
+        # CUSTOM-001 already matches normalized instructions despite .line/.prologue, so untouched
+        self.assertIn(".line 12", out)
+
 
 if __name__ == "__main__":
     unittest.main()

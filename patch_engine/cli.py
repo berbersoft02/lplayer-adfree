@@ -26,11 +26,30 @@ def _add_filter_arguments(subparser: argparse.ArgumentParser) -> None:
         help="Filter by specific rule ID (repeatable, e.g. --rule PAIRIP-001)",
     )
     subparser.add_argument(
+        "--exclude-rule",
+        action="append",
+        dest="exclude_rule_ids",
+        default=None,
+        help="Exclude specific rule ID (repeatable, e.g. --exclude-rule TELEMETRY-001)",
+    )
+    subparser.add_argument(
         "--min-severity",
         choices=[s.value for s in Severity],
         default=None,
         help="Minimum rule severity threshold",
     )
+
+
+def _write_report_file(report: object, report_path: Path, is_json_stdout: bool) -> None:
+    """Writes a report object as JSON (.json) or Markdown to disk."""
+    out_path = Path(report_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.suffix.lower() == ".json":
+        out_path.write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
+    else:
+        out_path.write_text(report.to_markdown(), encoding="utf-8")
+    if not is_json_stdout:
+        print(f"Report saved to {out_path}")
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -50,6 +69,12 @@ def create_parser() -> argparse.ArgumentParser:
     # Scan command
     scan_parser = subparsers.add_parser("scan", help="Scan smali directory for targets")
     scan_parser.add_argument("target", type=Path, help="Directory or file containing .smali to scan")
+    scan_parser.add_argument("--report", type=Path, default=None, help="Save scan report to Markdown or JSON file")
+    scan_parser.add_argument(
+        "--fail-on-unpatched",
+        action="store_true",
+        help="Exit with code 1 if unpatched findings are detected",
+    )
     scan_parser.add_argument("--json", action="store_true", help="Output results in JSON format")
     _add_filter_arguments(scan_parser)
 
@@ -66,6 +91,7 @@ def create_parser() -> argparse.ArgumentParser:
     # Verify command
     verify_parser = subparsers.add_parser("verify", help="Verify that no unpatched threats remain")
     verify_parser.add_argument("target", type=Path, help="Directory or file containing .smali to verify")
+    verify_parser.add_argument("--report", type=Path, default=None, help="Save verification report to Markdown or JSON file")
     verify_parser.add_argument("--json", action="store_true", help="Output verification report in JSON format")
     _add_filter_arguments(verify_parser)
 
@@ -101,6 +127,7 @@ def main(args=None) -> int:
 
     categories = getattr(parsed_args, "categories", None)
     rule_ids = getattr(parsed_args, "rule_ids", None)
+    exclude_rule_ids = getattr(parsed_args, "exclude_rule_ids", None)
     min_severity_val = getattr(parsed_args, "min_severity", None)
     min_severity = Severity(min_severity_val) if min_severity_val else None
 
@@ -111,14 +138,20 @@ def main(args=None) -> int:
                 categories=categories,
                 rule_ids=rule_ids,
                 min_severity=min_severity,
+                exclude_rule_ids=exclude_rule_ids,
             )
         except FileNotFoundError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
-        if getattr(parsed_args, "json", False):
+        is_json = getattr(parsed_args, "json", False)
+        if parsed_args.report:
+            _write_report_file(report, parsed_args.report, is_json)
+        if is_json:
             print(json.dumps(report.to_dict(), indent=2))
         else:
             print(report.to_markdown())
+        if getattr(parsed_args, "fail_on_unpatched", False) and report.unpatched_findings > 0:
+            return 1
         return 0
 
     elif parsed_args.command == "patch":
@@ -130,22 +163,17 @@ def main(args=None) -> int:
                 categories=categories,
                 rule_ids=rule_ids,
                 min_severity=min_severity,
+                exclude_rule_ids=exclude_rule_ids,
             )
         except FileNotFoundError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
 
+        is_json = getattr(parsed_args, "json", False)
         if parsed_args.report:
-            out_path = Path(parsed_args.report)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            if out_path.suffix.lower() == ".json":
-                out_path.write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
-            else:
-                out_path.write_text(report.to_markdown(), encoding="utf-8")
-            if not getattr(parsed_args, "json", False):
-                print(f"Report saved to {out_path}")
+            _write_report_file(report, parsed_args.report, is_json)
 
-        if getattr(parsed_args, "json", False):
+        if is_json:
             print(json.dumps(report.to_dict(), indent=2))
         else:
             print(report.to_markdown())
@@ -162,12 +190,17 @@ def main(args=None) -> int:
                 categories=categories,
                 rule_ids=rule_ids,
                 min_severity=min_severity,
+                exclude_rule_ids=exclude_rule_ids,
             )
         except FileNotFoundError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
 
-        if getattr(parsed_args, "json", False):
+        is_json = getattr(parsed_args, "json", False)
+        if parsed_args.report:
+            _write_report_file(report, parsed_args.report, is_json)
+
+        if is_json:
             print(json.dumps(report.to_dict(), indent=2))
             return 0 if report.passed else 1
 
@@ -204,6 +237,7 @@ def main(args=None) -> int:
             categories=categories,
             rule_ids=rule_ids,
             min_severity=min_severity,
+            exclude_rule_ids=exclude_rule_ids,
         )
         if getattr(parsed_args, "validate", False):
             if getattr(parsed_args, "json", False):

@@ -148,6 +148,27 @@ class TestPatchEngine(unittest.TestCase):
         self.assertTrue(post_report.passed)
         self.assertEqual(post_report.unpatched_findings, 0)
 
+    def test_exclude_rule_ids_filters_scan_patch_and_verify(self):
+        scan_report = self.engine.scan(
+            self.temp_dir, exclude_rule_ids=["PAIRIP-002", "GMA-001"]
+        )
+        found_ids = {f.rule_id for f in scan_report.findings}
+        self.assertNotIn("PAIRIP-002", found_ids)
+        self.assertNotIn("GMA-001", found_ids)
+        self.assertIn("PAIRIP-001", found_ids)
+
+        self.engine.patch(
+            self.temp_dir,
+            dry_run=False,
+            backup=False,
+            exclude_rule_ids=["PAIRIP-002"],
+        )
+        # Verification excluding PAIRIP-002 passes while full verify fails on exit calls
+        self.assertTrue(
+            self.engine.verify(self.temp_dir, exclude_rule_ids=["PAIRIP-002"])
+        )
+        self.assertFalse(self.engine.verify(self.temp_dir))
+
 
 if __name__ == "__main__":
     unittest.main()

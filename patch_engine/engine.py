@@ -68,15 +68,19 @@ class PatchEngine:
         categories: Optional[Sequence[str]] = None,
         rule_ids: Optional[Sequence[str]] = None,
         min_severity: Optional[Severity] = None,
+        exclude_rule_ids: Optional[Sequence[str]] = None,
     ) -> List[PatchRule]:
-        """Returns rules matching the optional category, rule ID, and severity filters."""
+        """Returns rules matching the optional category, rule ID, exclusion, and severity filters."""
         cat_set = {c.lower() for c in categories} if categories else None
         id_set = {r.upper() for r in rule_ids} if rule_ids else None
+        exclude_set = {r.upper() for r in exclude_rule_ids} if exclude_rule_ids else None
         filtered: List[PatchRule] = []
         for rule in self.rules:
             if cat_set is not None and rule.category.lower() not in cat_set:
                 continue
             if id_set is not None and rule.rule_id.upper() not in id_set:
+                continue
+            if exclude_set is not None and rule.rule_id.upper() in exclude_set:
                 continue
             if min_severity is not None and not rule.severity.meets_minimum(min_severity):
                 continue
@@ -88,11 +92,20 @@ class PatchEngine:
         categories: Optional[Sequence[str]] = None,
         rule_ids: Optional[Sequence[str]] = None,
         min_severity: Optional[Severity] = None,
+        exclude_rule_ids: Optional[Sequence[str]] = None,
     ) -> tuple[SmaliScanner, SmaliTransformer]:
-        if categories is None and rule_ids is None and min_severity is None:
+        if (
+            categories is None
+            and rule_ids is None
+            and min_severity is None
+            and exclude_rule_ids is None
+        ):
             return self.scanner, self.transformer
         active_rules = self.filter_rules(
-            categories=categories, rule_ids=rule_ids, min_severity=min_severity
+            categories=categories,
+            rule_ids=rule_ids,
+            min_severity=min_severity,
+            exclude_rule_ids=exclude_rule_ids,
         )
         return SmaliScanner(active_rules), SmaliTransformer(active_rules)
 
@@ -102,10 +115,13 @@ class PatchEngine:
         categories: Optional[Sequence[str]] = None,
         rule_ids: Optional[Sequence[str]] = None,
         min_severity: Optional[Severity] = None,
+        exclude_rule_ids: Optional[Sequence[str]] = None,
     ) -> PatchReport:
         """Performs a read-only scan of smali files in target_dir."""
         target_path = self._ensure_target_exists(target_dir)
-        scanner, _ = self._get_components(categories, rule_ids, min_severity)
+        scanner, _ = self._get_components(
+            categories, rule_ids, min_severity, exclude_rule_ids
+        )
         total_files, findings = scanner.scan_directory(target_path)
         return PatchReport(
             target_directory=target_path,
@@ -123,10 +139,13 @@ class PatchEngine:
         categories: Optional[Sequence[str]] = None,
         rule_ids: Optional[Sequence[str]] = None,
         min_severity: Optional[Severity] = None,
+        exclude_rule_ids: Optional[Sequence[str]] = None,
     ) -> PatchReport:
         """Applies patch rules to all smali files in target_dir."""
         target_path = self._ensure_target_exists(target_dir)
-        scanner, transformer = self._get_components(categories, rule_ids, min_severity)
+        scanner, transformer = self._get_components(
+            categories, rule_ids, min_severity, exclude_rule_ids
+        )
         files = scanner.find_smali_files(target_path)
         all_results: List[PatchResult] = []
 
@@ -175,10 +194,13 @@ class PatchEngine:
         categories: Optional[Sequence[str]] = None,
         rule_ids: Optional[Sequence[str]] = None,
         min_severity: Optional[Severity] = None,
+        exclude_rule_ids: Optional[Sequence[str]] = None,
     ) -> VerificationReport:
         """Runs post-patch verification and returns a detailed VerificationReport."""
         target_path = self._ensure_target_exists(target_dir)
-        scanner, _ = self._get_components(categories, rule_ids, min_severity)
+        scanner, _ = self._get_components(
+            categories, rule_ids, min_severity, exclude_rule_ids
+        )
         total_files, findings = scanner.scan_directory(target_path)
         return VerificationReport(
             target_directory=target_path,
@@ -192,6 +214,7 @@ class PatchEngine:
         categories: Optional[Sequence[str]] = None,
         rule_ids: Optional[Sequence[str]] = None,
         min_severity: Optional[Severity] = None,
+        exclude_rule_ids: Optional[Sequence[str]] = None,
     ) -> bool:
         """Verifies that all target files in target_dir have zero unpatched findings."""
         return self.verify_report(
@@ -199,6 +222,7 @@ class PatchEngine:
             categories=categories,
             rule_ids=rule_ids,
             min_severity=min_severity,
+            exclude_rule_ids=exclude_rule_ids,
         ).passed
 
     def restore(

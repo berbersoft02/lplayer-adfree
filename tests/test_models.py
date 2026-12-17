@@ -247,6 +247,41 @@ class TestPatchModels(unittest.TestCase):
         self.assertFalse(data["passed"])
         self.assertEqual(data["unpatched_findings"], 1)
 
+        markdown = report.to_markdown()
+        self.assertIn("# Smali Verification Report", markdown)
+        self.assertIn("`FAIL`", markdown)
+        self.assertIn("PAIRIP-001", markdown)
+
+    def test_target_params_validation_and_serialization(self):
+        rule = PatchRule.from_dict({
+            "rule_id": "PARAM-001",
+            "name": "Context-only init",
+            "target_class_pattern": ".*Init.*",
+            "target_method": "init",
+            "target_params": r"Landroid/content/Context;",
+            "strategy": "stub_return_void",
+        })
+        self.assertEqual(rule.target_params, r"Landroid/content/Context;")
+        self.assertEqual(rule.to_dict()["target_params"], r"Landroid/content/Context;")
+
+        with self.assertRaises(RuleValidationError):
+            PatchRule.from_dict({
+                "rule_id": "PARAM-BAD-REGEX",
+                "name": "Bad param regex",
+                "target_class_pattern": ".*",
+                "target_method": "init",
+                "target_params": "[unclosed",
+            })
+
+        with self.assertRaises(RuleValidationError):
+            PatchRule.from_dict({
+                "rule_id": "PARAM-NO-METHOD",
+                "name": "Param without method",
+                "target_class_pattern": ".*",
+                "target_signature": "exit",
+                "target_params": "I",
+            })
+
 
 if __name__ == "__main__":
     unittest.main()
