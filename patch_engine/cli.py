@@ -100,6 +100,7 @@ def create_parser() -> argparse.ArgumentParser:
     restore_parser.add_argument("target", type=Path, help="Directory or file containing .smali.bak backups")
     restore_parser.add_argument("--keep-backups", action="store_true", help="Keep .bak files after restoring")
     restore_parser.add_argument("--dry-run", action="store_true", help="Preview backups that would be restored")
+    restore_parser.add_argument("--report", type=Path, default=None, help="Save restore report to Markdown or JSON file")
     restore_parser.add_argument("--json", action="store_true", help="Output results in JSON format")
 
     # Rules command
@@ -225,7 +226,10 @@ def main(args=None) -> int:
             keep_backups=parsed_args.keep_backups,
             dry_run=parsed_args.dry_run,
         )
-        if getattr(parsed_args, "json", False):
+        is_json = getattr(parsed_args, "json", False)
+        if parsed_args.report:
+            _write_report_file(report, parsed_args.report, is_json)
+        if is_json:
             print(json.dumps(report.to_dict(), indent=2))
         else:
             print(report.to_markdown())

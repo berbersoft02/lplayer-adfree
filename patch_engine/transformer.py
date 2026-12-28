@@ -10,10 +10,55 @@ from .scanner import (
     METHOD_DEF_REGEX,
     END_METHOD_REGEX,
     CLASS_DEF_REGEX,
+    has_method_body,
     is_method_already_patched,
     matches_class_pattern,
     matches_method_signature,
 )
+
+_STUB_BODIES = {
+    PatchStrategy.STUB_RETURN_VOID: [
+        "    .locals 0",
+        "",
+        "    # [PATCHED: Ad/tamper routine stubbed]",
+        "    return-void",
+    ],
+    PatchStrategy.STUB_RETURN_BOOL_TRUE: [
+        "    .locals 1",
+        "",
+        "    # [PATCHED: Integrity check forced true]",
+        "    const/4 v0, 0x1",
+        "    return v0",
+    ],
+    PatchStrategy.STUB_RETURN_BOOL_FALSE: [
+        "    .locals 1",
+        "",
+        "    # [PATCHED: Feature forced false]",
+        "    const/4 v0, 0x0",
+        "    return v0",
+    ],
+    PatchStrategy.STUB_RETURN_INT_ZERO: [
+        "    .locals 1",
+        "",
+        "    # [PATCHED: Integer return forced 0]",
+        "    const/4 v0, 0x0",
+        "    return v0",
+    ],
+    PatchStrategy.STUB_RETURN_INT_ONE: [
+        "    .locals 1",
+        "",
+        "    # [PATCHED: Integer return forced 1]",
+        "    const/4 v0, 0x1",
+        "    return v0",
+    ],
+    PatchStrategy.STUB_RETURN_NULL: [
+        "    .locals 1",
+        "",
+        "    # [PATCHED: Object return stubbed to null]",
+        "    const/4 v0, 0x0",
+        "    return-object v0",
+    ],
+}
 
 
 class SmaliTransformer:
@@ -45,7 +90,12 @@ class SmaliTransformer:
         return new_content, results
 
     def _class_matches(self, rule: PatchRule, class_desc: str, file_path: Path) -> bool:
-        return matches_class_pattern(rule.target_class_pattern, class_desc, file_path)
+        return matches_class_pattern(
+            rule.target_class_pattern,
+            class_desc,
+            file_path,
+            rule.exclude_class_pattern,
+        )
 
     def _extract_class_desc(self, content: str) -> str:
         for line in content.splitlines():
@@ -76,7 +126,7 @@ class SmaliTransformer:
                 candidate_name = m_def.group("name")
                 candidate_params = m_def.group("params")
                 candidate_return = m_def.group("return")
-                if matches_method_signature(
+                if has_method_body(m_def.group("flags")) and matches_method_signature(
                     rule, candidate_name, candidate_return, candidate_params
                 ):
                     in_target_method = True
@@ -183,41 +233,10 @@ class SmaliTransformer:
             if s and not s.startswith("#"):
                 just_saw_param = False
 
-        stub_body: List[str] = []
-
         if custom_instructions:
             stub_body = custom_instructions
-        elif strategy == PatchStrategy.STUB_RETURN_VOID:
-            stub_body = [
-                "    .locals 0",
-                "",
-                "    # [PATCHED: Ad/tamper routine stubbed]",
-                "    return-void",
-            ]
-        elif strategy == PatchStrategy.STUB_RETURN_BOOL_TRUE:
-            stub_body = [
-                "    .locals 1",
-                "",
-                "    # [PATCHED: Integrity check forced true]",
-                "    const/4 v0, 0x1",
-                "    return v0",
-            ]
-        elif strategy == PatchStrategy.STUB_RETURN_BOOL_FALSE:
-            stub_body = [
-                "    .locals 1",
-                "",
-                "    # [PATCHED: Feature forced false]",
-                "    const/4 v0, 0x0",
-                "    return v0",
-            ]
-        elif strategy == PatchStrategy.STUB_RETURN_NULL:
-            stub_body = [
-                "    .locals 1",
-                "",
-                "    # [PATCHED: Object return stubbed to null]",
-                "    const/4 v0, 0x0",
-                "    return-object v0",
-            ]
+        elif strategy in _STUB_BODIES:
+            stub_body = _STUB_BODIES[strategy]
         else:
             return "\n".join(method_lines)
 

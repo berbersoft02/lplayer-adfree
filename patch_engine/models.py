@@ -17,9 +17,17 @@ class PatchStrategy(str, Enum):
     STUB_RETURN_VOID = "stub_return_void"
     STUB_RETURN_BOOL_TRUE = "stub_return_bool_true"
     STUB_RETURN_BOOL_FALSE = "stub_return_bool_false"
+    STUB_RETURN_INT_ZERO = "stub_return_int_zero"
+    STUB_RETURN_INT_ONE = "stub_return_int_one"
     STUB_RETURN_NULL = "stub_return_null"
     NEUTRALIZE_EXIT_CALLS = "neutralize_exit_calls"
     COMMENT_INVOCATION = "comment_invocation"
+
+
+_LINE_STRATEGIES = frozenset({
+    PatchStrategy.NEUTRALIZE_EXIT_CALLS,
+    PatchStrategy.COMMENT_INVOCATION,
+})
 
 
 class Severity(str, Enum):
@@ -59,6 +67,7 @@ class PatchRule:
     target_return_type: Optional[str] = None
     strategy: PatchStrategy = PatchStrategy.STUB_RETURN_VOID
     replacement_instructions: Optional[List[str]] = None
+    exclude_class_pattern: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "PatchRule":
@@ -102,6 +111,12 @@ class PatchRule:
                 f"Rule '{data.get('rule_id', '?')}' target_params must be a string."
             )
 
+        exclude_class_pattern = data.get("exclude_class_pattern")
+        if exclude_class_pattern is not None and not isinstance(exclude_class_pattern, str):
+            raise RuleValidationError(
+                f"Rule '{data.get('rule_id', '?')}' exclude_class_pattern must be a string."
+            )
+
         rule = cls(
             rule_id=str(data["rule_id"]),
             name=str(data["name"]),
@@ -115,6 +130,7 @@ class PatchRule:
             target_return_type=data.get("target_return_type"),
             strategy=strategy,
             replacement_instructions=replacement_instructions,
+            exclude_class_pattern=exclude_class_pattern,
         )
         rule.validate()
         return rule
@@ -144,6 +160,32 @@ class PatchRule:
             raise RuleValidationError(
                 f"Rule '{self.rule_id}' has invalid target_class_pattern regex: {exc}"
             ) from exc
+
+        if self.exclude_class_pattern is not None:
+            if not self.exclude_class_pattern.strip():
+                raise RuleValidationError(
+                    f"Rule '{self.rule_id}' exclude_class_pattern must be non-empty when provided."
+                )
+            try:
+                re.compile(self.exclude_class_pattern)
+            except re.error as exc:
+                raise RuleValidationError(
+                    f"Rule '{self.rule_id}' has invalid exclude_class_pattern regex: {exc}"
+                ) from exc
+
+        if self.target_signature and not self.target_method:
+            if self.strategy not in _LINE_STRATEGIES:
+                raise RuleValidationError(
+                    f"Rule '{self.rule_id}' strategy '{self.strategy.value}' is only valid "
+                    "for method rules; use 'neutralize_exit_calls' or 'comment_invocation' "
+                    "with 'target_signature'."
+                )
+        elif self.target_method and not self.target_signature and not self.replacement_instructions:
+            if self.strategy in _LINE_STRATEGIES:
+                raise RuleValidationError(
+                    f"Rule '{self.rule_id}' strategy '{self.strategy.value}' requires "
+                    "'target_signature' (or explicit 'replacement_instructions')."
+                )
 
         if self.target_method:
             try:
@@ -198,11 +240,17 @@ class PatchRule:
             "category": self.category,
             "severity": self.severity.value,
             "target_class_pattern": self.target_class_pattern,
+            "exclude_class_pattern": self.exclude_class_pattern,
             "target_method": self.target_method,
             "target_params": self.target_params,
             "target_signature": self.target_signature,
             "target_return_type": self.target_return_type,
             "strategy": self.strategy.value,
+            **(
+                {"replacement_instructions": self.replacement_instructions}
+                if self.replacement_instructions is not None
+                else {}
+            ),
         }
 
     def is_compatible_with_return_type(self, return_type: str) -> bool:
@@ -216,6 +264,11 @@ class PatchRule:
             PatchStrategy.STUB_RETURN_BOOL_FALSE,
         ):
             return return_type == "Z"
+        if self.strategy in (
+            PatchStrategy.STUB_RETURN_INT_ZERO,
+            PatchStrategy.STUB_RETURN_INT_ONE,
+        ):
+            return return_type in ("I", "S", "B")
         if self.strategy == PatchStrategy.STUB_RETURN_NULL:
             return return_type.startswith("L") or return_type.startswith("[")
         return True
