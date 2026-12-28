@@ -252,6 +252,90 @@ class TestSmaliTransformer(unittest.TestCase):
         # CUSTOM-001 already matches normalized instructions despite .line/.prologue, so untouched
         self.assertIn(".line 12", out)
 
+    def test_abstract_native_preserved_package_private_and_int_stubs(self):
+        rules = [
+            PatchRule(
+                rule_id="INIT-PKG",
+                name="Stub concrete init",
+                description="",
+                category="adware",
+                severity=Severity.HIGH,
+                target_class_pattern=".*",
+                exclude_class_pattern=r"^Landroidx/",
+                target_method="initialize",
+                strategy=PatchStrategy.STUB_RETURN_VOID,
+            ),
+            PatchRule(
+                rule_id="INT-ZERO",
+                name="Force int zero",
+                description="",
+                category="adware",
+                severity=Severity.MEDIUM,
+                target_class_pattern=".*",
+                target_method="getCount|nativeCount",
+                strategy=PatchStrategy.STUB_RETURN_INT_ZERO,
+            ),
+            PatchRule(
+                rule_id="INT-ONE",
+                name="Force int one",
+                description="",
+                category="anti-tamper",
+                severity=Severity.HIGH,
+                target_class_pattern=".*",
+                target_method="checkCode",
+                strategy=PatchStrategy.STUB_RETURN_INT_ONE,
+            ),
+        ]
+        transformer = SmaliTransformer(rules)
+        source = (
+            ".class public abstract Lcom/lplayer/ads/MixedSdk;\n"
+            ".method public abstract initialize()V\n"
+            ".end method\n\n"
+            ".method private static native nativeCount()I\n"
+            ".end method\n\n"
+            ".method initialize()V\n"
+            "    .locals 0\n"
+            "    invoke-static {}, Lcom/ads/Sdk;->boot()V\n"
+            "    return-void\n"
+            ".end method\n\n"
+            ".method public getCount()I\n"
+            "    .locals 1\n"
+            "    const/16 v0, 0x2a\n"
+            "    return v0\n"
+            ".end method\n\n"
+            ".method public checkCode()S\n"
+            "    .locals 1\n"
+            "    const/4 v0, 0x0\n"
+            "    return v0\n"
+            ".end method\n"
+        )
+        transformed, results = transformer.transform_content(source, Path("MixedSdk.smali"))
+        self.assertEqual({r.rule_id for r in results}, {"INIT-PKG", "INT-ZERO", "INT-ONE"})
+        # Abstract and native methods must remain bodyless
+        self.assertIn(".method public abstract initialize()V\n.end method", transformed)
+        self.assertIn(".method private static native nativeCount()I\n.end method", transformed)
+        self.assertNotIn("Lcom/ads/Sdk;->boot", transformed)
+        self.assertIn("# [PATCHED: Integer return forced 0]", transformed)
+        self.assertIn("# [PATCHED: Integer return forced 1]", transformed)
+
+        # Idempotent on second pass
+        second, second_results = transformer.transform_content(transformed, Path("MixedSdk.smali"))
+        self.assertEqual(second_results, [])
+        self.assertEqual(second, transformed)
+
+        # Excluded class is left completely untouched
+        excluded_src = (
+            ".class public Landroidx/ads/Helper;\n"
+            ".method initialize()V\n"
+            "    .locals 0\n"
+            "    invoke-static {}, Lcom/ads/Sdk;->boot()V\n"
+            "    return-void\n"
+            ".end method\n"
+        )
+        excl_out, excl_results = transformer.transform_content(excluded_src, Path("Helper.smali"))
+        self.assertEqual(excl_results, [])
+        self.assertEqual(excl_out, excluded_src)
+
 
 if __name__ == "__main__":
     unittest.main()

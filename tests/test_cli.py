@@ -100,17 +100,27 @@ class TestPatchCLI(unittest.TestCase):
         self.assertEqual(diff_code, 0)
         self.assertIn("--- Diff (", f_diff.getvalue())
 
-        # Apply live patch then restore via CLI
+        # Apply live patch then restore via CLI with report
         with redirect_stdout(io.StringIO()):
             main(["patch", str(self.temp_dir)])
 
+        restore_report_path = self.temp_dir / "reports" / "restore.json"
         f_restore = io.StringIO()
         with redirect_stdout(f_restore):
-            restore_code = main(["restore", str(self.temp_dir), "--json"])
+            restore_code = main([
+                "restore",
+                str(self.temp_dir),
+                "--report",
+                str(restore_report_path),
+                "--json",
+            ])
         self.assertEqual(restore_code, 0)
+        self.assertTrue(restore_report_path.exists())
         restore_data = json.loads(f_restore.getvalue())
         self.assertGreater(restore_data["restored_count"], 0)
         self.assertEqual(len(list(self.temp_dir.glob("*.smali.bak"))), 0)
+        saved_restore = json.loads(restore_report_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved_restore["restored_count"], restore_data["restored_count"])
 
         # Verify should fail again after restore
         with redirect_stdout(io.StringIO()):

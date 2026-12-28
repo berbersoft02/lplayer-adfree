@@ -57,10 +57,12 @@ python -m patch_engine restore ./decompiled_lplayer/
 
 ### Rule-Based Configuration
 
-Patch rules are defined declaratively in [`patch_engine/rules.json`](patch_engine/rules.json), mapping target class patterns, method names, and optional `target_return_type` constraints to return-type-validated transformation strategies:
+Patch rules are defined declaratively in [`patch_engine/rules.json`](patch_engine/rules.json), mapping target class patterns (with optional `exclude_class_pattern` exclusions), method names, optional `target_params` / `target_return_type` constraints to return-type-validated transformation strategies:
 - `stub_return_void`: Clears `V`-returning method bodies and emits `return-void` (for ad SDK initializers).
 - `stub_return_bool_true`: Clears `Z`-returning method bodies and emits `const/4 v0, 0x1` / `return v0` (for PairIP signature checks).
 - `stub_return_bool_false`: Clears `Z`-returning method bodies and emits `const/4 v0, 0x0` / `return v0`.
+- `stub_return_int_zero`: Clears `I`/`S`/`B`-returning method bodies and emits `const/4 v0, 0x0` / `return v0`.
+- `stub_return_int_one`: Clears `I`/`S`/`B`-returning method bodies and emits `const/4 v0, 0x1` / `return v0`.
 - `stub_return_null`: Clears object/array-returning method bodies and emits `const/4 v0, 0x0` / `return-object v0`.
 - `neutralize_exit_calls`: Comments out `System.exit` / `Process.killProcess` invocations.
 - `comment_invocation`: Comments out matched single-line method invocations.

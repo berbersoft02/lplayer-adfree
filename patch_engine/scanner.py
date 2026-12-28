@@ -11,21 +11,45 @@ from .models import PatchRule, ScanFinding, Severity, PatchStrategy
 
 CLASS_DEF_REGEX = re.compile(r"^\.class\s+.*?(L[a-zA-Z0-9_/$]+;)")
 METHOD_DEF_REGEX = re.compile(
-    r"^\.method\s+(?P<flags>.*?)\s+(?P<name>[a-zA-Z0-9_$<>]+)\((?P<params>.*?)\)(?P<return>[a-zA-Z0-9_/$\[;]+)"
+    r"^\.method\s+(?P<flags>(?:[a-z-]+\s+)*)(?P<name>[a-zA-Z0-9_$<>]+)\((?P<params>.*?)\)(?P<return>[a-zA-Z0-9_/$\[;]+)"
 )
 END_METHOD_REGEX = re.compile(r"^\.end\s+method")
 INVOKE_REGEX = re.compile(r"^\s*invoke-(?:virtual|static|direct|super|interface)(?:/range)?\s+\{[^\}]*\},\s+(?P<target>.*)")
 
+_SCALAR_CONST_RETURN_LITERAL = {
+    PatchStrategy.STUB_RETURN_BOOL_TRUE: "0x1",
+    PatchStrategy.STUB_RETURN_BOOL_FALSE: "0x0",
+    PatchStrategy.STUB_RETURN_INT_ONE: "0x1",
+    PatchStrategy.STUB_RETURN_INT_ZERO: "0x0",
+}
 
-def matches_class_pattern(pattern: str, class_desc: str, file_path: Path) -> bool:
-    """Checks if a rule's class regex matches either the Smali descriptor or file name."""
-    if pattern == ".*":
-        return True
+
+def has_method_body(flags: str) -> bool:
+    """Returns False for abstract or native Smali methods that have no Dalvik body."""
+    flag_tokens = set(flags.split())
+    return "abstract" not in flag_tokens and "native" not in flag_tokens
+
+
+def _pattern_matches_target(pattern: str, class_desc: str, file_path: Path) -> bool:
     if class_desc and re.search(pattern, class_desc, re.IGNORECASE):
         return True
     if re.search(pattern, file_path.name, re.IGNORECASE):
         return True
     return False
+
+
+def matches_class_pattern(
+    pattern: str,
+    class_desc: str,
+    file_path: Path,
+    exclude_pattern: Optional[str] = None,
+) -> bool:
+    """Checks if a rule's class regex matches and is not excluded."""
+    if exclude_pattern and _pattern_matches_target(exclude_pattern, class_desc, file_path):
+        return False
+    if pattern == ".*":
+        return True
+    return _pattern_matches_target(pattern, class_desc, file_path)
 
 
 def matches_method_signature(
@@ -107,21 +131,13 @@ def is_method_already_patched(
 
     if strategy == PatchStrategy.STUB_RETURN_VOID:
         return exec_lines == ["return-void"]
-    if strategy == PatchStrategy.STUB_RETURN_BOOL_TRUE:
+    expected_literal = _SCALAR_CONST_RETURN_LITERAL.get(strategy)
+    if expected_literal is not None:
         return (
             len(exec_lines) == 2
-            and "0x1" in exec_lines[0]
+            and expected_literal in exec_lines[0]
             and ("const/4" in exec_lines[0] or "const" in exec_lines[0])
-            and exec_lines[1].startswith("return")
-            and exec_lines[1] != "return-void"
-        )
-    if strategy == PatchStrategy.STUB_RETURN_BOOL_FALSE:
-        return (
-            len(exec_lines) == 2
-            and "0x0" in exec_lines[0]
-            and ("const/4" in exec_lines[0] or "const" in exec_lines[0])
-            and exec_lines[1].startswith("return")
-            and exec_lines[1] != "return-void"
+            and exec_lines[1].split()[0] == "return"
         )
     if strategy == PatchStrategy.STUB_RETURN_NULL:
         return (
@@ -183,6 +199,7 @@ class SmaliScanner:
         current_method = None
         current_params = ""
         current_return_type = ""
+        current_has_body = True
         method_lines: List[str] = []
         method_start_idx = 0
 
@@ -195,6 +212,7 @@ class SmaliScanner:
                 current_method = m_def.group("name")
                 current_params = m_def.group("params")
                 current_return_type = m_def.group("return")
+                current_has_body = has_method_body(m_def.group("flags"))
                 method_start_idx = idx
                 method_lines = [stripped]
                 continue
@@ -202,21 +220,23 @@ class SmaliScanner:
             if current_method:
                 method_lines.append(stripped)
                 if END_METHOD_REGEX.match(stripped):
-                    # Finished method block
-                    method_content = "\n".join(method_lines)
-                    self._check_method_rules(
-                        file_path=file_path,
-                        class_desc=class_desc,
-                        method_name=current_method,
-                        method_params=current_params,
-                        method_return_type=current_return_type,
-                        method_start_idx=method_start_idx,
-                        method_content=method_content,
-                        findings=findings,
-                    )
+                    # Finished method block (skip abstract/native methods with no bytecode body)
+                    if current_has_body:
+                        method_content = "\n".join(method_lines)
+                        self._check_method_rules(
+                            file_path=file_path,
+                            class_desc=class_desc,
+                            method_name=current_method,
+                            method_params=current_params,
+                            method_return_type=current_return_type,
+                            method_start_idx=method_start_idx,
+                            method_content=method_content,
+                            findings=findings,
+                        )
                     current_method = None
                     current_params = ""
                     current_return_type = ""
+                    current_has_body = True
                     method_lines = []
 
             # Check line-level patterns (e.g. exit calls, signatures)
@@ -246,7 +266,12 @@ class SmaliScanner:
             if not rule.target_method:
                 continue
 
-            if not matches_class_pattern(rule.target_class_pattern, class_desc, file_path):
+            if not matches_class_pattern(
+                rule.target_class_pattern,
+                class_desc,
+                file_path,
+                rule.exclude_class_pattern,
+            ):
                 continue
 
             if not matches_method_signature(
@@ -285,7 +310,12 @@ class SmaliScanner:
             if rule.target_method or not rule.target_signature:
                 continue
 
-            if not matches_class_pattern(rule.target_class_pattern, class_desc, file_path):
+            if not matches_class_pattern(
+                rule.target_class_pattern,
+                class_desc,
+                file_path,
+                rule.exclude_class_pattern,
+            ):
                 continue
 
             # Check signature match

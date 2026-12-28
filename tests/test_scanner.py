@@ -201,6 +201,79 @@ class TestSmaliScanner(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir)
 
+    def test_abstract_native_skipped_package_private_matched_and_exclusions_enforced(self):
+        temp_dir = Path(tempfile.mkdtemp(prefix="test_scanner_modifiers_"))
+        try:
+            ad_impl = temp_dir / "AdImpl.smali"
+            ad_impl.write_text(
+                "\n".join([
+                    ".class public abstract Lcom/lplayer/ads/AdImpl;",
+                    ".super Ljava/lang/Object;",
+                    ".method public abstract initialize()V",
+                    ".end method",
+                    ".method private static native nativeStatus()I",
+                    ".end method",
+                    ".method initialize()V",
+                    "    .locals 0",
+                    "    invoke-static {}, Lcom/ads/Sdk;->boot()V",
+                    "    return-void",
+                    ".end method",
+                    ".method public getStatus()I",
+                    "    .locals 1",
+                    "    const/4 v0, 0x0",
+                    "    return v0",
+                    ".end method",
+                ]),
+                encoding="utf-8",
+            )
+            androidx_file = temp_dir / "AndroidxCompat.smali"
+            androidx_file.write_text(
+                "\n".join([
+                    ".class public Landroidx/ads/AndroidxCompat;",
+                    ".super Ljava/lang/Object;",
+                    ".method public initialize()V",
+                    "    .locals 0",
+                    "    invoke-static {}, Lcom/ads/Sdk;->boot()V",
+                    "    return-void",
+                    ".end method",
+                ]),
+                encoding="utf-8",
+            )
+            rules = [
+                PatchRule(
+                    rule_id="INIT-001",
+                    name="Stub package-private init",
+                    description="",
+                    category="adware",
+                    severity=Severity.HIGH,
+                    target_class_pattern=".*",
+                    exclude_class_pattern=r"^Landroidx/",
+                    target_method="initialize",
+                    strategy=PatchStrategy.STUB_RETURN_VOID,
+                ),
+                PatchRule(
+                    rule_id="STATUS-001",
+                    name="Stub status zero",
+                    description="",
+                    category="adware",
+                    severity=Severity.MEDIUM,
+                    target_class_pattern=".*",
+                    target_method="getStatus|nativeStatus",
+                    strategy=PatchStrategy.STUB_RETURN_INT_ZERO,
+                ),
+            ]
+            scanner = SmaliScanner(rules)
+            _, findings = scanner.scan_directory(temp_dir)
+            # AndroidxCompat is excluded; abstract initialize and nativeStatus are skipped
+            self.assertEqual(len(findings), 2)
+            by_id = {f.rule_id: f for f in findings}
+            self.assertEqual(by_id["INIT-001"].line_number, 7)
+            self.assertFalse(by_id["INIT-001"].is_patched)
+            self.assertEqual(by_id["STATUS-001"].line_number, 12)
+            self.assertTrue(by_id["STATUS-001"].is_patched)
+        finally:
+            shutil.rmtree(temp_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

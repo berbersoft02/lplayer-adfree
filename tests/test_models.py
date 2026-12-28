@@ -282,6 +282,67 @@ class TestPatchModels(unittest.TestCase):
                 "target_params": "I",
             })
 
+    def test_exclude_class_pattern_int_stubs_and_strategy_target_validation(self):
+        rule = PatchRule.from_dict({
+            "rule_id": "INT-ZERO-001",
+            "name": "Force ad status zero",
+            "target_class_pattern": ".*Ad.*",
+            "exclude_class_pattern": r"^Landroidx/.*",
+            "target_method": "getAdState",
+            "target_return_type": "I",
+            "strategy": "stub_return_int_zero",
+            "replacement_instructions": ["    .locals 1", "    const/4 v0, 0x0", "    return v0"],
+        })
+        serialized = rule.to_dict()
+        self.assertEqual(serialized["exclude_class_pattern"], r"^Landroidx/.*")
+        self.assertEqual(len(serialized["replacement_instructions"]), 3)
+
+        int_one = PatchRule(
+            rule_id="INT-ONE-001",
+            name="Force license code one",
+            description="",
+            category="anti-tamper",
+            severity=Severity.HIGH,
+            target_class_pattern=".*",
+            target_method="getLicenseCode",
+            strategy=PatchStrategy.STUB_RETURN_INT_ONE,
+        )
+        for t in ("I", "S", "B"):
+            self.assertTrue(int_one.is_compatible_with_return_type(t))
+        for t in ("V", "Z", "Ljava/lang/String;"):
+            self.assertFalse(int_one.is_compatible_with_return_type(t))
+
+        # Invalid exclude_class_pattern (empty, non-string, bad regex)
+        for bad_exclude in ("", 123, "[unclosed"):
+            with self.assertRaises(RuleValidationError):
+                PatchRule.from_dict({
+                    "rule_id": "BAD-EXCL",
+                    "name": "Bad exclude",
+                    "target_class_pattern": ".*",
+                    "exclude_class_pattern": bad_exclude,
+                    "target_method": "init",
+                })
+
+        # Strategy/target mismatch: line rule using method stub strategy
+        with self.assertRaises(RuleValidationError):
+            PatchRule.from_dict({
+                "rule_id": "BAD-LINE-STRAT",
+                "name": "Method strategy on line rule",
+                "target_class_pattern": ".*",
+                "target_signature": r"Ljava/lang/System;->exit\(I\)V",
+                "strategy": "stub_return_void",
+            })
+
+        # Strategy/target mismatch: method rule using line strategy without replacement_instructions
+        with self.assertRaises(RuleValidationError):
+            PatchRule.from_dict({
+                "rule_id": "BAD-METH-STRAT",
+                "name": "Line strategy on method rule",
+                "target_class_pattern": ".*",
+                "target_method": "init",
+                "strategy": "comment_invocation",
+            })
+
 
 if __name__ == "__main__":
     unittest.main()
